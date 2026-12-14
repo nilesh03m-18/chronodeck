@@ -1,0 +1,285 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { RoundedBox } from "@react-three/drei";
+import { useFrame } from "@react-three/fiber";
+import * as THREE from "three";
+import { KNOB_ORDER } from "@/store/keyboardMap";
+import { useSynthStore } from "@/store/useSynthStore";
+import { KeyboardAssembly } from "@/scene/KeyboardAssembly";
+import {
+  applyFinishToMaterials,
+  createHardwareMaterialBank,
+  createLabelTexture,
+  FINISH_PALETTES,
+} from "@/scene/materials";
+import { OledScreenRenderer } from "@/scene/oledCanvas";
+import { RotaryEncoder } from "@/scene/RotaryEncoder";
+import { SequencerStrip } from "@/scene/SequencerStrip";
+import { TransportStrip } from "@/scene/TransportStrip";
+
+const DECK_Y = 0.27;
+
+const ENCODER_POSITIONS: readonly [number, number, number][] = [
+  [0.2, DECK_Y, -0.295],
+  [0.58, DECK_Y, -0.295],
+  [0.96, DECK_Y, -0.295],
+  [1.34, DECK_Y, -0.295],
+];
+
+const FOOT_POSITIONS: readonly [number, number, number][] = [
+  [-1.38, 0.0125, -0.44],
+  [1.38, 0.0125, -0.44],
+  [-1.38, 0.0125, 0.44],
+  [1.38, 0.0125, 0.44],
+];
+
+interface HoleOffset {
+  x: number;
+  z: number;
+}
+
+function buildSpeakerGrid(): HoleOffset[] {
+  const holes: HoleOffset[] = [];
+  const spacing = 0.024;
+  const maxR = 0.165;
+  for (let row = -8; row <= 8; row++) {
+    const z = row * spacing * 0.866;
+    const xShift = Math.abs(row % 2) === 1 ? spacing * 0.5 : 0;
+    for (let col = -8; col <= 8; col++) {
+      const x = col * spacing + xShift;
+      if (Math.hypot(x, z) <= maxR) {
+        holes.push({ x, z });
+      }
+    }
+  }
+  return holes;
+}
+
+const SPEAKER_HOLES = buildSpeakerGrid();
+
+export function ChronoDeckModel() {
+  const finish = useSynthStore((s) => s.finish);
+  const materials = useMemo(
+    () => createHardwareMaterialBank(useSynthStore.getState().finish),
+    []
+  );
+  const oledRenderer = useMemo(() => new OledScreenRenderer(), []);
+
+  const speakerMeshRef = useRef<THREE.InstancedMesh>(null);
+
+  useEffect(() => {
+    applyFinishToMaterials(materials, finish);
+  }, [finish, materials]);
+
+  useEffect(() => {
+    return () => {
+      materials.dispose();
+      oledRenderer.dispose();
+    };
+  }, [materials, oledRenderer]);
+
+  const palette = FINISH_PALETTES[finish];
+
+  const brandTexture = useMemo(() => {
+    return createLabelTexture({
+      text: "CHRONODECK",
+      subText: "MK-I // FIELD SYNTH",
+      width: 384,
+      height: 96,
+      fontSize: 34,
+      color: palette.silkscreenPrimary,
+      subColor: palette.silkscreenMuted,
+      letterSpacing: 3,
+      align: "left",
+    });
+  }, [palette.silkscreenPrimary, palette.silkscreenMuted]);
+
+  useEffect(() => {
+    return () => {
+      brandTexture.dispose();
+    };
+  }, [brandTexture]);
+
+  // Populate speaker perforation matrix once (zero allocations inside useFrame)
+  useLayoutEffect(() => {
+    const mesh = speakerMeshRef.current;
+    if (!mesh) return;
+    const dummy = new THREE.Object3D();
+    SPEAKER_HOLES.forEach((hole, index) => {
+      dummy.position.set(hole.x, 0, hole.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(index, dummy.matrix);
+    });
+    mesh.instanceMatrix.needsUpdate = true;
+  }, []);
+
+  // Live 1024x440 OLED CanvasTexture updates without allocating
+  useFrame((_, delta) => {
+    const s = useSynthStore.getState();
+    oledRenderer.render(
+      {
+        finish: s.finish,
+        knobs: s.knobs,
+        activeKnob: s.activeKnob,
+        lastTouchedKnob: s.lastTouchedKnob,
+        octave: s.octave,
+        pressedNotes: s.pressedNotes,
+        demoActiveNote: s.demoActiveNote,
+        lastNote: s.lastNote,
+        isPlaying: s.isPlaying,
+        isRecording: s.isRecording,
+        isDemoGroove: s.isDemoGroove,
+        bpm: s.bpm,
+        currentStep: s.currentStep,
+        sequencerSteps: s.sequencerSteps,
+      },
+      delta
+    );
+  });
+
+  return (
+    <group>
+      {/* 4 Vulcanized rubber underside feet resting flush on Y = 0 */}
+      {FOOT_POSITIONS.map((pos, idx) => (
+        <mesh
+          key={idx}
+          position={pos}
+          material={materials.rubberFoot}
+          castShadow
+          receiveShadow
+        >
+          <cylinderGeometry args={[0.075, 0.082, 0.025, 24]} />
+        </mesh>
+      ))}
+
+      {/* Main CNC-machined chamfered aluminum slab: 320mm x 24mm x 118mm */}
+      <RoundedBox
+        args={[3.2, 0.24, 1.18]}
+        radius={0.036}
+        smoothness={6}
+        position={[0, 0.145, 0]}
+        material={materials.chassis}
+        castShadow
+        receiveShadow
+      />
+
+      {/* Subtle top-deck anodized chamfer bezel seam */}
+      <RoundedBox
+        args={[3.08, 0.006, 1.08]}
+        radius={0.002}
+        smoothness={3}
+        position={[0, 0.2655, 0]}
+        material={materials.bezelSeam}
+        receiveShadow
+      />
+
+      {/* Raised brushed aluminum top deck plate (top face = DECK_Y 0.270) */}
+      <RoundedBox
+        args={[3.04, 0.006, 1.04]}
+        radius={0.002}
+        smoothness={3}
+        position={[0, 0.267, 0]}
+        material={materials.chassis}
+        receiveShadow
+      />
+
+      {/* Rear & side machined I/O ports (3.5mm jacks + USB-C) for 360° orbit inspection */}
+      <group position={[0, 0.145, -0.592]}>
+        {[-1.15, -0.98, -0.81].map((px, i) => (
+          <group key={i} position={[px, 0, 0]}>
+            <mesh rotation={[Math.PI / 2, 0, 0]} material={materials.portMetal}>
+              <cylinderGeometry args={[0.028, 0.028, 0.012, 20]} />
+            </mesh>
+            <mesh
+              position={[0, 0, -0.005]}
+              rotation={[Math.PI / 2, 0, 0]}
+              material={materials.speakerHole}
+            >
+              <cylinderGeometry args={[0.016, 0.016, 0.008, 16]} />
+            </mesh>
+          </group>
+        ))}
+        {/* USB-C machined slot */}
+        <mesh position={[-0.55, 0, -0.002]} material={materials.speakerHole}>
+          <boxGeometry args={[0.095, 0.032, 0.01]} />
+        </mesh>
+        {/* Recessed hardware power toggle */}
+        <mesh position={[1.18, 0, -0.008]} material={materials.rubberFoot}>
+          <boxGeometry args={[0.085, 0.036, 0.018]} />
+        </mesh>
+      </group>
+
+      {/* Left-deck instanced circular speaker perforation matrix */}
+      <group position={[-1.255, DECK_Y + 0.0012, -0.275]}>
+        <instancedMesh
+          ref={speakerMeshRef}
+          args={[undefined, undefined, SPEAKER_HOLES.length]}
+          material={materials.speakerHole}
+        >
+          <circleGeometry args={[0.0072, 12]} />
+        </instancedMesh>
+      </group>
+
+      {/* CHRONODECK MK-I deck silkscreen above speaker */}
+      <mesh
+        position={[-1.245, DECK_Y + 0.0015, -0.49]}
+        rotation={[-Math.PI / 2, 0, 0]}
+      >
+        <planeGeometry args={[0.42, 0.09]} />
+        <meshBasicMaterial map={brandTexture} transparent depthWrite={false} />
+      </mesh>
+
+      {/* Flush Black-Glass OLED Bezel & Live 1024x440 Vector Telemetry Screen */}
+      <group position={[-0.49, DECK_Y, -0.295]}>
+        {/* Outer machined bezel recess */}
+        <RoundedBox
+          args={[0.88, 0.006, 0.4]}
+          radius={0.002}
+          smoothness={3}
+          position={[0, 0.002, 0]}
+          material={materials.encoderWell}
+          receiveShadow
+        />
+        {/* Flush black-glass glossy bezel */}
+        <RoundedBox
+          args={[0.856, 0.006, 0.378]}
+          radius={0.002}
+          smoothness={3}
+          position={[0, 0.004, 0]}
+          material={materials.oledGlass}
+        />
+        {/* Crisp 1024x440 active OLED display (exact 2.327:1 aspect) */}
+        <mesh position={[0, 0.0078, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+          <planeGeometry args={[0.768, 0.33]} />
+          <meshBasicMaterial map={oledRenderer.texture} toneMapped={false} />
+        </mesh>
+      </group>
+
+      {/* 4 Tactile Color-Coded Rotary Encoders */}
+      {KNOB_ORDER.map((knobId, idx) => {
+        const pos = ENCODER_POSITIONS[idx];
+        if (!pos) return null;
+        return (
+          <RotaryEncoder
+            key={knobId}
+            id={knobId}
+            position={pos}
+            materials={materials}
+          />
+        );
+      })}
+
+      {/* 2x2 Mechanical Transport Strip */}
+      <TransportStrip materials={materials} />
+
+      {/* 16 Tactile Sequencer LED Switches */}
+      <SequencerStrip materials={materials} />
+
+      {/* 24-Key Chromatic Tactile Keyboard */}
+      <KeyboardAssembly materials={materials} />
+    </group>
+  );
+}
