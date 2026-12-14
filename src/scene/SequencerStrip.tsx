@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { RoundedBox } from "@react-three/drei";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
+import { getAudioEngine } from "@/audio/engine";
 import { SEQUENCER_STEPS, useSynthStore } from "@/store/useSynthStore";
 import {
   createLabelTexture,
@@ -110,6 +111,11 @@ export function SequencerStrip({ materials }: SequencerStripProps) {
   const stepAccumRef = useRef<number>(0);
 
   useFrame((_, delta) => {
+    // Web Audio lookahead clock owns sequencer timing once audio is active
+    if (getAudioEngine().isSchedulerActive()) {
+      stepAccumRef.current = 0;
+      return;
+    }
     const state = useSynthStore.getState();
     if (!state.isPlaying && !state.isDemoGroove) {
       stepAccumRef.current = 0;

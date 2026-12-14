@@ -46,6 +46,7 @@ export function HelpOverlay({ open, onClose }: HelpOverlayProps) {
   const octave = useSynthStore((s) => s.octave);
   const pressedNotes = useSynthStore((s) => s.pressedNotes);
   const demoActiveNote = useSynthStore((s) => s.demoActiveNote);
+  const midiDeviceCount = useSynthStore((s) => s.midiDeviceCount);
 
   if (!open) return null;
 
@@ -80,6 +81,11 @@ export function HelpOverlay({ open, onClose }: HelpOverlayProps) {
             </span>
           </div>
           <div className="flex items-center gap-2.5">
+            {midiDeviceCount > 0 && (
+              <span className="rounded-[4px] border border-[#10B981]/30 bg-[#10B981]/10 px-2 py-0.5 text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#5BB98C]">
+                MIDI ×{midiDeviceCount}
+              </span>
+            )}
             <span className="rounded-[4px] border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#8A9099]">
               OCT {octave}
             </span>
@@ -189,18 +195,18 @@ export function HelpOverlay({ open, onClose }: HelpOverlayProps) {
           </div>
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              CAMERA PRESETS
+              SYNTH PATCH &amp; MIDI
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              1 STUDIO · 2 PLAY · 3 OLED MACRO · DRAG TO ORBIT
+              [ / ] PATCH SELECT · WEB MIDI IN (CC 74/71/73/91)
             </div>
           </div>
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              CHASSIS FINISH
+              CAMERA &amp; FINISH
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              TOP BAR SWITCH OR PHYSICAL FINISH KEY ON DECK
+              1 STUDIO · 2 PLAY · 3 OLED · TOP FINISH SWITCH
             </div>
           </div>
         </div>

@@ -1,5 +1,11 @@
 import * as THREE from "three";
-import type { KnobId, SynthPatchParams } from "@/audio/types";
+import { getPatchDefinition } from "@/audio/dspMath";
+import type {
+  AudioStatus,
+  KnobId,
+  SynthPatchId,
+  SynthPatchParams,
+} from "@/audio/types";
 import {
   formatKnobDisplay,
   KNOB_META,
@@ -26,6 +32,10 @@ export interface OledSnapshot {
   bpm: number;
   currentStep: number;
   sequencerSteps: boolean[];
+  audioStatus: AudioStatus;
+  patchIndex: SynthPatchId;
+  waveform: Float32Array<ArrayBuffer> | null;
+  audioRms: number;
 }
 
 export class OledScreenRenderer {
@@ -55,14 +65,26 @@ export class OledScreenRenderer {
     if (!ctx) return;
 
     const clampedDt = Math.min(0.1, Math.max(0, dtSeconds));
-    const running = snapshot.isPlaying || snapshot.isDemoGroove;
-    const speedMultiplier = running ? snapshot.bpm / 120 : 0.08;
+    const transportActive = snapshot.isPlaying || snapshot.isDemoGroove;
+    const hasPressedNotes =
+      snapshot.demoActiveNote !== null ||
+      Object.keys(snapshot.pressedNotes).length > 0;
+    const audioActive =
+      transportActive || hasPressedNotes || snapshot.audioRms > 0.0025;
+    const speedMultiplier = transportActive
+      ? snapshot.bpm / 120
+      : audioActive
+        ? 0.65
+        : 0;
 
-    this.reelAngle = (this.reelAngle + clampedDt * 2.2 * speedMultiplier) % (Math.PI * 2);
-    if (running) {
+    if (speedMultiplier > 0) {
+      this.reelAngle =
+        (this.reelAngle + clampedDt * 2.2 * speedMultiplier) % (Math.PI * 2);
+    }
+    if (transportActive) {
       this.tapeSeconds += clampedDt;
     }
-    this.wavePhase += clampedDt * (running ? 9.5 : 2.6);
+    this.wavePhase += clampedDt * (transportActive ? 9.5 : 2.6);
 
     // 1. True black OLED base + precision grid border
     ctx.fillStyle = "#040608";
@@ -92,9 +114,10 @@ export class OledScreenRenderer {
     ctx.font = '600 20px "JetBrains Mono", ui-monospace, monospace';
     ctx.fillStyle = "#94A3B8";
     ctx.textAlign = "center";
+    const patch = getPatchDefinition(snapshot.patchIndex);
     ctx.fillText(
-      `${snapshot.bpm.toFixed(1)} BPM   OCT ${snapshot.octave}`,
-      504,
+      `${patch.displayLabel} · ${snapshot.bpm.toFixed(1)} BPM · OCT ${snapshot.octave}`,
+      492,
       38
     );
 
@@ -135,8 +158,8 @@ export class OledScreenRenderer {
       snapshot.isPlaying ? "#082615" : "#0D1117"
     );
 
-    // 3. Left Zone: Twin Spinning Tape Reels
-    this.drawTapeDeck(ctx, running);
+    // 3. Left Zone: Twin Spinning Tape Reels (active strictly when transport or audio is sounding)
+    this.drawTapeDeck(ctx, audioActive);
 
     // 4. Right Zone: Active Parameter Readout & 4-Channel Meters
     this.drawTelemetryMeters(ctx, snapshot);
@@ -329,33 +352,80 @@ export class OledScreenRenderer {
     ctx.fillStyle = activeMidiList.length > 0 ? "#FF6A1A" : "#94A3B8";
     ctx.fillText(`KEY  ${noteString}`, 28, 376);
 
-    // Reactive synth oscilloscope trace
+    // Live AnalyserNode emerald oscilloscope trace (zero-alloc buffer)
     const scopeX = 270;
     const scopeW = 330;
     const scopeMidY = 384;
-    const energy =
-      activeMidiList.length > 0
-        ? 14
-        : snapshot.isPlaying || snapshot.isDemoGroove
-          ? 7
-          : 2;
-    const cutoffFactor = 1.4 + snapshot.knobs.cutoff * 3.8;
-    const resonanceFactor = snapshot.knobs.resonance * 0.55;
+    const wave = snapshot.waveform;
+    const hasLiveAudio =
+      snapshot.audioStatus === "ready" &&
+      wave !== null &&
+      wave.length > 64 &&
+      (snapshot.audioRms > 0.0018 || activeMidiList.length > 0);
 
-    ctx.strokeStyle = activeMidiList.length > 0 ? "#FF6A1A" : "#38BDF8";
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    for (let px = 0; px <= scopeW; px += 4) {
-      const t = (px / scopeW) * Math.PI * 2 * cutoffFactor;
-      const harmonic =
-        Math.sin(t + this.wavePhase) +
-        resonanceFactor * Math.sin(t * 2.6 - this.wavePhase * 1.4);
-      const env = Math.sin((px / scopeW) * Math.PI);
-      const py = scopeMidY + harmonic * energy * env;
-      if (px === 0) ctx.moveTo(scopeX + px, py);
-      else ctx.lineTo(scopeX + px, py);
+    if (hasLiveAudio && wave) {
+      // Rising zero-crossing trigger stabilization for crisp hardware scope lock
+      let triggerIdx = 0;
+      const searchEnd = Math.floor(wave.length * 0.5);
+      for (let idx = 1; idx < searchEnd; idx++) {
+        const prevSample = wave[idx - 1] ?? 0;
+        const currSample = wave[idx] ?? 0;
+        if (prevSample <= 0 && currSample > 0) {
+          triggerIdx = idx;
+          break;
+        }
+      }
+
+      const spanSamples = Math.min(256, wave.length - triggerIdx);
+      const gainScale = Math.min(18, Math.max(11, 14 / Math.max(0.08, snapshot.audioRms * 2.2)));
+
+      ctx.strokeStyle = "#10B981";
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      for (let px = 0; px <= scopeW; px += 3) {
+        const samplePos = triggerIdx + Math.floor((px / scopeW) * (spanSamples - 1));
+        const sample = wave[samplePos] ?? 0;
+        const clamped = Math.max(-1, Math.min(1, sample * 1.8));
+        const py = scopeMidY - clamped * gainScale;
+        if (px === 0) ctx.moveTo(scopeX + px, py);
+        else ctx.lineTo(scopeX + px, py);
+      }
+      ctx.stroke();
+
+      // Crisp inner highlight trace
+      ctx.strokeStyle = "#6EE7B7";
+      ctx.lineWidth = 1.0;
+      ctx.stroke();
+    } else if (activeMidiList.length > 0 || snapshot.isPlaying || snapshot.isDemoGroove) {
+      // Subtle standby harmonic fallback if audio graph is mid-unlock
+      const energy = activeMidiList.length > 0 ? 11 : 5;
+      const cutoffFactor = 1.4 + snapshot.knobs.cutoff * 3.8;
+      const resonanceFactor = snapshot.knobs.resonance * 0.55;
+
+      ctx.strokeStyle = "#10B981";
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      for (let px = 0; px <= scopeW; px += 4) {
+        const t = (px / scopeW) * Math.PI * 2 * cutoffFactor;
+        const harmonic =
+          Math.sin(t + this.wavePhase) +
+          resonanceFactor * Math.sin(t * 2.6 - this.wavePhase * 1.4);
+        const env = Math.sin((px / scopeW) * Math.PI);
+        const py = scopeMidY + harmonic * energy * env;
+        if (px === 0) ctx.moveTo(scopeX + px, py);
+        else ctx.lineTo(scopeX + px, py);
+      }
+      ctx.stroke();
+    } else {
+      // Quiet standby baseline
+      ctx.strokeStyle =
+        snapshot.audioStatus === "ready" ? "#065F46" : "#1E293B";
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.moveTo(scopeX, scopeMidY);
+      ctx.lineTo(scopeX + scopeW, scopeMidY);
+      ctx.stroke();
     }
-    ctx.stroke();
 
     // 16-step mini sequencer matrix
     const seqX = 626;

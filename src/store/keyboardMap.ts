@@ -1,3 +1,4 @@
+import { cutoffNormToHz } from "@/audio/dspMath";
 import type { KnobId } from "@/audio/types";
 
 export const KEY_COUNT = 24;
@@ -144,7 +145,7 @@ export function midiToNoteName(midi: number): string {
 export function formatKnobDisplay(id: KnobId, normalizedValue: number): string {
   const v = clamp01(normalizedValue);
   if (id === "cutoff") {
-    const hz = 60 * Math.pow(300, v);
+    const hz = cutoffNormToHz(v);
     if (hz >= 1000) {
       return `${(hz / 1000).toFixed(2)} kHz`;
     }

@@ -24,6 +24,7 @@ function resetStoreForTest() {
     isDraggingKnob: false,
     octave: DEFAULT_OCTAVE,
     pressedNotes: {},
+    noteVelocities: {},
     demoActiveNote: null,
     lastNote: null,
     isPlaying: false,
@@ -33,6 +34,10 @@ function resetStoreForTest() {
     currentStep: 0,
     sequencerSteps: [...DEFAULT_SEQUENCER_PATTERN],
     showShortcuts: false,
+    audioStatus: "standby",
+    patchIndex: 0,
+    foleyMuted: false,
+    midiDeviceCount: 0,
   });
 }
 
@@ -138,5 +143,27 @@ describe("useSynthStore", () => {
 
     store.setCameraPreset("oled");
     expect(useSynthStore.getState().cameraRequestVersion).toBe(2);
+  });
+
+  it("cycles studio patches cleanly with wrap-around and toggles audio/foley status", () => {
+    const store = useSynthStore.getState();
+    expect(store.patchIndex).toBe(0);
+    expect(store.audioStatus).toBe("standby");
+    expect(store.foleyMuted).toBe(false);
+
+    store.cyclePatch(-1);
+    expect(useSynthStore.getState().patchIndex).toBe(3);
+
+    store.cyclePatch(1);
+    expect(useSynthStore.getState().patchIndex).toBe(0);
+
+    store.setAudioStatus("ready");
+    store.toggleFoleyMuted();
+    expect(useSynthStore.getState().audioStatus).toBe("ready");
+    expect(useSynthStore.getState().foleyMuted).toBe(true);
+
+    store.togglePlay();
+    expect(useSynthStore.getState().isPlaying).toBe(true);
+    expect(useSynthStore.getState().isDemoGroove).toBe(true);
   });
 });

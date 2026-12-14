@@ -50,8 +50,8 @@ describe("keyboardMap utilities", () => {
   });
 
   it("formats cutoff in Hz/kHz and other knobs as percentage", () => {
-    expect(formatKnobDisplay("cutoff", 0)).toBe("60 Hz");
-    expect(formatKnobDisplay("cutoff", 1)).toBe("18.00 kHz");
+    expect(formatKnobDisplay("cutoff", 0)).toBe("80 Hz");
+    expect(formatKnobDisplay("cutoff", 1)).toBe("16.00 kHz");
     expect(formatKnobDisplay("resonance", 0.28)).toBe("28%");
     expect(formatKnobDisplay("warmth", 1.5)).toBe("100%");
     expect(formatKnobDisplay("space", -0.2)).toBe("0%");

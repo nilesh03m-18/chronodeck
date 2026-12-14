@@ -1,5 +1,11 @@
 import { create } from "zustand";
-import type { KnobId, SynthPatchParams } from "@/audio/types";
+import { SYNTH_PATCHES } from "@/audio/dspMath";
+import type {
+  AudioStatus,
+  KnobId,
+  SynthPatchId,
+  SynthPatchParams,
+} from "@/audio/types";
 import {
   clamp01,
   DEFAULT_OCTAVE,
@@ -64,6 +70,7 @@ export interface SynthState {
   isDraggingKnob: boolean;
   octave: number;
   pressedNotes: Record<number, boolean>;
+  noteVelocities: Record<number, number>;
   demoActiveNote: number | null;
   lastNote: number | null;
   isPlaying: boolean;
@@ -73,6 +80,10 @@ export interface SynthState {
   currentStep: number;
   sequencerSteps: boolean[];
   showShortcuts: boolean;
+  audioStatus: AudioStatus;
+  patchIndex: SynthPatchId;
+  foleyMuted: boolean;
+  midiDeviceCount: number;
 
   setFinish: (finish: ChassisFinish) => void;
   toggleFinish: () => void;
@@ -83,7 +94,7 @@ export interface SynthState {
   setActiveKnob: (id: KnobId | null) => void;
   setDraggingKnob: (dragging: boolean) => void;
   shiftOctave: (delta: number) => void;
-  pressNote: (midi: number) => void;
+  pressNote: (midi: number, velocity?: number) => void;
   releaseNote: (midi: number) => void;
   releaseAllNotes: () => void;
   setDemoActiveNote: (midi: number | null) => void;
@@ -92,9 +103,15 @@ export interface SynthState {
   toggleDemoGroove: () => void;
   toggleSequencerStep: (index: number) => void;
   advanceStep: () => void;
+  syncStepFromAudio: (step: number, demoNote: number | null) => void;
   setBpm: (bpm: number) => void;
   toggleShortcuts: () => void;
   setShowShortcuts: (show: boolean) => void;
+  setAudioStatus: (status: AudioStatus) => void;
+  setPatchIndex: (id: SynthPatchId) => void;
+  cyclePatch: (delta: number) => void;
+  toggleFoleyMuted: () => void;
+  setMidiDeviceCount: (count: number) => void;
 }
 
 export const INITIAL_KNOBS: SynthPatchParams = {
@@ -114,6 +131,7 @@ export const useSynthStore = create<SynthState>((set, get) => ({
   isDraggingKnob: false,
   octave: DEFAULT_OCTAVE,
   pressedNotes: {},
+  noteVelocities: {},
   demoActiveNote: null,
   lastNote: null,
   isPlaying: false,
@@ -123,6 +141,10 @@ export const useSynthStore = create<SynthState>((set, get) => ({
   currentStep: 0,
   sequencerSteps: [...DEFAULT_SEQUENCER_PATTERN],
   showShortcuts: false,
+  audioStatus: "standby",
+  patchIndex: 0,
+  foleyMuted: false,
+  midiDeviceCount: 0,
 
   setFinish: (finish) => set({ finish }),
 
@@ -167,16 +189,22 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       return {
         octave: next,
         pressedNotes: {},
+        noteVelocities: {},
       };
     }),
 
-  pressNote: (midi) =>
+  pressNote: (midi, velocity = 0.85) =>
     set((state) => {
+      const safeVel = clamp01(velocity);
       if (state.pressedNotes[midi]) {
-        return { lastNote: midi };
+        return {
+          lastNote: midi,
+          noteVelocities: { ...state.noteVelocities, [midi]: safeVel },
+        };
       }
       return {
         pressedNotes: { ...state.pressedNotes, [midi]: true },
+        noteVelocities: { ...state.noteVelocities, [midi]: safeVel },
         lastNote: midi,
       };
     }),
@@ -185,11 +213,13 @@ export const useSynthStore = create<SynthState>((set, get) => ({
     set((state) => {
       if (!state.pressedNotes[midi]) return state;
       const next = { ...state.pressedNotes };
+      const nextVel = { ...state.noteVelocities };
       delete next[midi];
-      return { pressedNotes: next };
+      delete nextVel[midi];
+      return { pressedNotes: next, noteVelocities: nextVel };
     }),
 
-  releaseAllNotes: () => set({ pressedNotes: {} }),
+  releaseAllNotes: () => set({ pressedNotes: {}, noteVelocities: {} }),
 
   setDemoActiveNote: (midi) => set({ demoActiveNote: midi }),
 
@@ -203,7 +233,10 @@ export const useSynthStore = create<SynthState>((set, get) => ({
           demoActiveNote: null,
         };
       }
-      return { isPlaying: true };
+      return {
+        isPlaying: true,
+        isDemoGroove: true,
+      };
     }),
 
   toggleRecord: () =>
@@ -261,6 +294,13 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       };
     }),
 
+  syncStepFromAudio: (step, demoNote) =>
+    set((state) => ({
+      currentStep: ((step % SEQUENCER_STEPS) + SEQUENCER_STEPS) % SEQUENCER_STEPS,
+      demoActiveNote: demoNote,
+      lastNote: demoNote ?? state.lastNote,
+    })),
+
   setBpm: (bpm) =>
     set({
       bpm: Math.min(240, Math.max(40, Math.round(bpm * 10) / 10)),
@@ -270,4 +310,20 @@ export const useSynthStore = create<SynthState>((set, get) => ({
     set((state) => ({ showShortcuts: !state.showShortcuts })),
 
   setShowShortcuts: (show) => set({ showShortcuts: show }),
+
+  setAudioStatus: (audioStatus) => set({ audioStatus }),
+
+  setPatchIndex: (patchIndex) => set({ patchIndex }),
+
+  cyclePatch: (delta) =>
+    set((state) => {
+      const count = SYNTH_PATCHES.length;
+      const next = (((state.patchIndex + delta) % count) + count) % count;
+      return { patchIndex: next as SynthPatchId };
+    }),
+
+  toggleFoleyMuted: () =>
+    set((state) => ({ foleyMuted: !state.foleyMuted })),
+
+  setMidiDeviceCount: (midiDeviceCount) => set({ midiDeviceCount }),
 }));

@@ -1,6 +1,7 @@
 "use client";
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import { AudioBridge } from "@/components/AudioBridge";
 import { KeyboardController } from "@/components/KeyboardController";
 import { StudioHud } from "@/components/StudioHud";
 import { StudioStage } from "@/scene/StudioStage";
@@ -59,6 +60,7 @@ export function ChronoDeckViewport() {
         <StudioStage />
         <StudioHud />
         <KeyboardController />
+        <AudioBridge />
       </main>
     </WebGLBoundary>
   );

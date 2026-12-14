@@ -56,6 +56,16 @@ export function KeyboardController() {
         return;
       }
 
+      // Patch switcher ([ / ])
+      if (e.code === "BracketLeft") {
+        store.cyclePatch(-1);
+        return;
+      }
+      if (e.code === "BracketRight") {
+        store.cyclePatch(1);
+        return;
+      }
+
       // Octave shifts
       if (e.code === "KeyZ") {
         activeCodeToMidi.clear();

@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { RoundedBox } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
 import * as THREE from "three";
+import { getAudioEngine } from "@/audio/engine";
 import { KNOB_ORDER } from "@/store/keyboardMap";
 import { useSynthStore } from "@/store/useSynthStore";
 import { KeyboardAssembly } from "@/scene/KeyboardAssembly";
@@ -67,6 +68,9 @@ export function ChronoDeckModel() {
   const oledRenderer = useMemo(() => new OledScreenRenderer(), []);
 
   const speakerMeshRef = useRef<THREE.InstancedMesh>(null);
+  const waveBufferRef = useRef<Float32Array<ArrayBuffer>>(
+    new Float32Array(512)
+  );
 
   useEffect(() => {
     applyFinishToMaterials(materials, finish);
@@ -118,23 +122,38 @@ export function ChronoDeckModel() {
 
   // Live 1024x440 OLED CanvasTexture updates without allocating
   useFrame((_, delta) => {
+    const engine = getAudioEngine();
     const s = useSynthStore.getState();
+
+    // Sync step LEDs + demo key illumination to the Web Audio lookahead clock
+    const audioSync = engine.drainVisualSync();
+    if (audioSync) {
+      s.syncStepFromAudio(audioSync.step, audioSync.demoNote);
+    }
+
+    const audioRms = engine.copyTimeDomainData(waveBufferRef.current);
+    const updated = useSynthStore.getState();
+
     oledRenderer.render(
       {
-        finish: s.finish,
-        knobs: s.knobs,
-        activeKnob: s.activeKnob,
-        lastTouchedKnob: s.lastTouchedKnob,
-        octave: s.octave,
-        pressedNotes: s.pressedNotes,
-        demoActiveNote: s.demoActiveNote,
-        lastNote: s.lastNote,
-        isPlaying: s.isPlaying,
-        isRecording: s.isRecording,
-        isDemoGroove: s.isDemoGroove,
-        bpm: s.bpm,
-        currentStep: s.currentStep,
-        sequencerSteps: s.sequencerSteps,
+        finish: updated.finish,
+        knobs: updated.knobs,
+        activeKnob: updated.activeKnob,
+        lastTouchedKnob: updated.lastTouchedKnob,
+        octave: updated.octave,
+        pressedNotes: updated.pressedNotes,
+        demoActiveNote: updated.demoActiveNote,
+        lastNote: updated.lastNote,
+        isPlaying: updated.isPlaying,
+        isRecording: updated.isRecording,
+        isDemoGroove: updated.isDemoGroove,
+        bpm: updated.bpm,
+        currentStep: updated.currentStep,
+        sequencerSteps: updated.sequencerSteps,
+        audioStatus: updated.audioStatus,
+        patchIndex: updated.patchIndex,
+        waveform: waveBufferRef.current,
+        audioRms,
       },
       delta
     );
