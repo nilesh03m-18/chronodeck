@@ -84,10 +84,26 @@ const KEY_SPECS = buildKeySpecs();
 interface SingleKeyProps {
   spec: KeySpec;
   materials: HardwareMaterialBank;
-  isPointerDownRef: React.MutableRefObject<boolean>;
+  pointerToMidiRef: React.MutableRefObject<Map<number, number>>;
+  onReleasePointer: (pointerId: number, expectedMidi?: number) => void;
 }
 
-function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
+function isMidiStillHeld(
+  map: ReadonlyMap<number, number>,
+  midi: number
+): boolean {
+  for (const heldMidi of map.values()) {
+    if (heldMidi === midi) return true;
+  }
+  return false;
+}
+
+function SingleKey({
+  spec,
+  materials,
+  pointerToMidiRef,
+  onReleasePointer,
+}: SingleKeyProps) {
   const finish = useSynthStore((s) => s.finish);
   const octave = useSynthStore((s) => s.octave);
   const midi = octaveToBaseMidi(octave) + spec.semitone;
@@ -158,8 +174,18 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
+    const map = pointerToMidiRef.current;
+    const prevMidi = map.get(e.pointerId);
+    map.set(e.pointerId, midi);
     setInteractingHardware(true);
-    isPointerDownRef.current = true;
+    if (
+      prevMidi !== undefined &&
+      prevMidi >= 0 &&
+      prevMidi !== midi &&
+      !isMidiStillHeld(map, prevMidi)
+    ) {
+      releaseNote(prevMidi);
+    }
     pressNote(midi);
   };
 
@@ -171,18 +197,34 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
 
   const handlePointerEnter = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
-    if (isPointerDownRef.current) {
-      pressNote(midi);
+    const map = pointerToMidiRef.current;
+    if (!map.has(e.pointerId)) return;
+    const prevMidi = map.get(e.pointerId);
+    map.set(e.pointerId, midi);
+    if (
+      prevMidi !== undefined &&
+      prevMidi >= 0 &&
+      prevMidi !== midi &&
+      !isMidiStillHeld(map, prevMidi)
+    ) {
+      releaseNote(prevMidi);
     }
+    pressNote(midi);
   };
 
   const handlePointerUp = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
-    releaseNote(midi);
+    onReleasePointer(e.pointerId);
   };
 
-  const handlePointerOut = () => {
-    releaseNote(midi);
+  const handlePointerOut = (e: ThreeEvent<PointerEvent>) => {
+    const map = pointerToMidiRef.current;
+    if (map.get(e.pointerId) === midi) {
+      map.set(e.pointerId, -1);
+      if (!isMidiStillHeld(map, midi)) {
+        releaseNote(midi);
+      }
+    }
   };
 
   return (
@@ -304,17 +346,41 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
 }
 
 export function KeyboardAssembly({ materials }: KeyboardAssemblyProps) {
-  const isPointerDownRef = useRef(false);
+  const pointerToMidiRef = useRef<Map<number, number>>(new Map());
+
+  const releasePointer = (pointerId: number, expectedMidi?: number) => {
+    const map = pointerToMidiRef.current;
+    const prevMidi = map.get(pointerId);
+    if (prevMidi === undefined) return;
+    if (expectedMidi !== undefined && prevMidi !== expectedMidi) return;
+
+    map.delete(pointerId);
+    if (prevMidi >= 0 && !isMidiStillHeld(map, prevMidi)) {
+      useSynthStore.getState().releaseNote(prevMidi);
+    }
+    if (map.size === 0) {
+      useSynthStore.getState().setInteractingHardware(false);
+    }
+  };
 
   useEffect(() => {
-    const clearPointer = () => {
-      isPointerDownRef.current = false;
+    const map = pointerToMidiRef.current;
+    const handleGlobalPointerUp = (e: PointerEvent) => {
+      const prevMidi = map.get(e.pointerId);
+      if (prevMidi === undefined) return;
+      map.delete(e.pointerId);
+      if (prevMidi >= 0 && !isMidiStillHeld(map, prevMidi)) {
+        useSynthStore.getState().releaseNote(prevMidi);
+      }
+      if (map.size === 0) {
+        useSynthStore.getState().setInteractingHardware(false);
+      }
     };
-    window.addEventListener("pointerup", clearPointer);
-    window.addEventListener("pointercancel", clearPointer);
+    window.addEventListener("pointerup", handleGlobalPointerUp);
+    window.addEventListener("pointercancel", handleGlobalPointerUp);
     return () => {
-      window.removeEventListener("pointerup", clearPointer);
-      window.removeEventListener("pointercancel", clearPointer);
+      window.removeEventListener("pointerup", handleGlobalPointerUp);
+      window.removeEventListener("pointercancel", handleGlobalPointerUp);
     };
   }, []);
 
@@ -334,7 +400,8 @@ export function KeyboardAssembly({ materials }: KeyboardAssemblyProps) {
           key={spec.index}
           spec={spec}
           materials={materials}
-          isPointerDownRef={isPointerDownRef}
+          pointerToMidiRef={pointerToMidiRef}
+          onReleasePointer={releasePointer}
         />
       ))}
     </group>

@@ -210,6 +210,45 @@ export class MechanicalFoleyEngine {
     motor.stop(t + 0.09);
   }
 
+  /**
+   * Crisp two-stage mechanical leaf-shutter click for studio snapshot cards.
+   */
+  public playCameraShutter(): void {
+    if (this.muted || this.ctx.state !== "running") return;
+    const t = this.ctx.currentTime;
+
+    const click1 = this.ctx.createBufferSource();
+    click1.buffer = this.noiseBuffer;
+    const bpf1 = this.ctx.createBiquadFilter();
+    bpf1.type = "bandpass";
+    bpf1.frequency.setValueAtTime(3400, t);
+    bpf1.Q.value = 1.6;
+    const amp1 = this.ctx.createGain();
+    amp1.gain.setValueAtTime(0.095, t);
+    amp1.gain.exponentialRampToValueAtTime(0.0001, t + 0.011);
+    click1.connect(bpf1);
+    bpf1.connect(amp1);
+    amp1.connect(this.dryOut);
+    click1.start(t);
+    click1.stop(t + 0.014);
+
+    const t2 = t + 0.028;
+    const click2 = this.ctx.createBufferSource();
+    click2.buffer = this.noiseBuffer;
+    const bpf2 = this.ctx.createBiquadFilter();
+    bpf2.type = "bandpass";
+    bpf2.frequency.setValueAtTime(2600, t2);
+    bpf2.Q.value = 2.0;
+    const amp2 = this.ctx.createGain();
+    amp2.gain.setValueAtTime(0.06, t2);
+    amp2.gain.exponentialRampToValueAtTime(0.0001, t2 + 0.009);
+    click2.connect(bpf2);
+    bpf2.connect(amp2);
+    amp2.connect(this.dryOut);
+    click2.start(t2);
+    click2.stop(t2 + 0.012);
+  }
+
   public dispose(): void {
     this.dryOut.disconnect();
   }

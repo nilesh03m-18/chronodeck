@@ -141,6 +141,12 @@ export interface OledSnapshot {
   jamRoomCode?: string | null;
   jamPlayerCount?: number;
   activityToast?: { text: string; colorHex: string; createdAt: number } | null;
+  wavCapture?: {
+    active: boolean;
+    elapsedSec: number;
+    targetSec: number | null;
+    peak: number;
+  } | null;
 }
 
 export class OledScreenRenderer {
@@ -255,6 +261,7 @@ export class OledScreenRenderer {
       snapshot.jamRoomCode ?? "",
       snapshot.jamPlayerCount ?? 0,
       snapshot.activityToast?.createdAt ?? 0,
+      snapshot.wavCapture?.active ? 1 : 0,
     ].join("|");
   }
 
@@ -299,6 +306,7 @@ export class OledScreenRenderer {
       !this.hasRendered ||
       audioActive ||
       snapshot.isRecording ||
+      Boolean(snapshot.wavCapture?.active) ||
       overlayAlpha > 0.005 ||
       toastAlpha > 0.005 ||
       Math.abs(this.scrubVelocity) > 0.02 ||
@@ -376,6 +384,15 @@ export class OledScreenRenderer {
         snapshot.activityToast,
         toastAlpha,
         overlayAlpha > 0.005
+      );
+    }
+
+    // 6. Live .WAV Export Telemetry Strip
+    if (snapshot.wavCapture?.active) {
+      this.drawWavCaptureBar(
+        ctx,
+        snapshot.wavCapture,
+        overlayAlpha > 0.005 || toastAlpha > 0.005
       );
     }
 
@@ -1239,6 +1256,55 @@ export class OledScreenRenderer {
     ctx.fillText(toast.text, bx + 34, by + bh / 2);
 
     ctx.restore();
+  }
+
+  private drawWavCaptureBar(
+    ctx: CanvasRenderingContext2D,
+    capture: {
+      active: boolean;
+      elapsedSec: number;
+      targetSec: number | null;
+      peak: number;
+    },
+    shiftUp: boolean
+  ): void {
+    const bx = 28;
+    const by = shiftUp ? 320 : 374;
+    const bw = OLED_WIDTH - 56;
+    const bh = 44;
+
+    ctx.fillStyle = "rgba(11, 13, 15, 0.94)";
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = "#FF5500";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.fillStyle = "#FF5500";
+    ctx.beginPath();
+    ctx.arc(bx + 22, by + bh / 2, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const elapsedLabel = `${capture.elapsedSec.toFixed(1).padStart(4, "0")}S`;
+    const totalLabel =
+      capture.targetSec !== null
+        ? ` / ${capture.targetSec.toFixed(1)}S`
+        : "";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.font = '700 17px "JetBrains Mono", ui-monospace, monospace';
+    ctx.fillStyle = "#ECEEF2";
+    ctx.fillText(`BOUNCING .WAV · ${elapsedLabel}${totalLabel}`, bx + 38, by + bh / 2);
+
+    // Stereo peak meter on right side of capture strip
+    const meterW = 240;
+    const meterX = bx + bw - meterW - 18;
+    const meterY = by + 15;
+    const meterH = 14;
+    ctx.fillStyle = "#161D28";
+    ctx.fillRect(meterX, meterY, meterW, meterH);
+    const clampedPeak = Math.min(1, Math.max(0, capture.peak));
+    ctx.fillStyle = clampedPeak > 0.92 ? "#EF4444" : "#10B981";
+    ctx.fillRect(meterX, meterY, Math.round(meterW * clampedPeak), meterH);
   }
 
   public dispose(): void {

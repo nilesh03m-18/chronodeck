@@ -99,6 +99,10 @@ export interface AudioEngineAdapter {
   triggerFoleyDetent(): void;
   triggerFoleySwitch(): void;
   triggerFoleyTapeScrub(direction: -1 | 1): void;
+  triggerFoleyShutter(): void;
+  startWavLoopBounce(bars: 4 | 8): Promise<boolean>;
+  startWavLiveCapture(): Promise<boolean>;
+  stopWavLiveCapture(): void;
   copyTimeDomainData(target: Float32Array<ArrayBuffer>): number;
   copyFrequencyData(target: Uint8Array<ArrayBuffer>): void;
   isSchedulerActive(): boolean;
@@ -179,6 +183,18 @@ export class NullAudioEngine implements AudioEngineAdapter {
     return;
   }
   triggerFoleyTapeScrub(): void {
+    return;
+  }
+  triggerFoleyShutter(): void {
+    return;
+  }
+  async startWavLoopBounce(): Promise<boolean> {
+    return false;
+  }
+  async startWavLiveCapture(): Promise<boolean> {
+    return false;
+  }
+  stopWavLiveCapture(): void {
     return;
   }
   copyTimeDomainData(target: Float32Array<ArrayBuffer>): number {

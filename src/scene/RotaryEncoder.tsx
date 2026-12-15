@@ -46,9 +46,10 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
   const targetAngleRef = useRef<number>(valueToAngle(value));
   const dragStateRef = useRef<{
     active: boolean;
+    pointerId: number | null;
     startY: number;
     startValue: number;
-  }>({ active: false, startY: 0, startValue: value });
+  }>({ active: false, pointerId: null, startY: 0, startValue: value });
 
   const [hovered, setHovered] = useState(false);
 
@@ -130,15 +131,28 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
 
   useEffect(() => {
     const handlePointerMove = (e: PointerEvent) => {
-      if (!dragStateRef.current.active) return;
+      if (
+        !dragStateRef.current.active ||
+        (dragStateRef.current.pointerId !== null &&
+          e.pointerId !== dragStateRef.current.pointerId)
+      ) {
+        return;
+      }
       const dy = dragStateRef.current.startY - e.clientY;
       const nextVal = dragStateRef.current.startValue + dy * 0.0052;
       setKnobValue(id, nextVal);
     };
 
-    const handlePointerUp = () => {
-      if (!dragStateRef.current.active) return;
+    const handlePointerUp = (e: PointerEvent) => {
+      if (
+        !dragStateRef.current.active ||
+        (dragStateRef.current.pointerId !== null &&
+          e.pointerId !== dragStateRef.current.pointerId)
+      ) {
+        return;
+      }
       dragStateRef.current.active = false;
+      dragStateRef.current.pointerId = null;
       setDraggingKnob(false);
       setActiveKnob(null);
       document.body.style.cursor = "auto";
@@ -197,6 +211,7 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
     e.stopPropagation();
     dragStateRef.current = {
       active: true,
+      pointerId: e.pointerId,
       startY: e.clientY,
       startValue: useSynthStore.getState().knobs[id],
     };

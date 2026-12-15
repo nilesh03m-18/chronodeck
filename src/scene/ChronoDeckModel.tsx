@@ -6,6 +6,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioEngine } from "@/audio/engine";
 import { KNOB_ORDER } from "@/store/keyboardMap";
+import { useExportStore } from "@/store/useExportStore";
 import { useJamStore } from "@/store/jamStore";
 import { useSynthStore } from "@/store/useSynthStore";
 import { KeyboardAssembly } from "@/scene/KeyboardAssembly";
@@ -74,6 +75,12 @@ export function ChronoDeckModel() {
   );
   const fftBufferRef = useRef<Uint8Array<ArrayBuffer>>(new Uint8Array(512));
   const loopNoteScratchRef = useRef<number[]>([]);
+  const wavCaptureScratchRef = useRef({
+    active: false,
+    elapsedSec: 0,
+    targetSec: null as number | null,
+    peak: 0,
+  });
 
   useEffect(() => {
     applyFinishToMaterials(materials, finish);
@@ -161,6 +168,12 @@ export function ChronoDeckModel() {
     engine.copyFrequencyData(fftBufferRef.current);
     const updated = useSynthStore.getState();
     const jam = useJamStore.getState();
+    const exp = useExportStore.getState();
+    const wavScratch = wavCaptureScratchRef.current;
+    wavScratch.active = exp.wavMode !== "idle";
+    wavScratch.elapsedSec = exp.wavElapsedSec;
+    wavScratch.targetSec = exp.wavTargetSec;
+    wavScratch.peak = exp.wavPeak;
 
     oledRenderer.render(
       {
@@ -199,6 +212,7 @@ export function ChronoDeckModel() {
         jamRoomCode: jam.roomCode,
         jamPlayerCount: jam.players.length,
         activityToast: jam.oledActivityToast,
+        wavCapture: wavScratch,
       },
       delta
     );

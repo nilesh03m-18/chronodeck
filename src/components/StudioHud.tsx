@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Copy,
   LogOut,
+  Share2,
   Volume2,
   VolumeX,
   X,
@@ -14,11 +15,13 @@ import {
 import { useRouter } from "next/navigation";
 import { getPatchDefinition } from "@/audio/dspMath";
 import { getAudioEngine } from "@/audio/engine";
+import { ExportSharePopover } from "@/components/ExportSharePopover";
 import { HelpOverlay } from "@/components/HelpOverlay";
 import { JoinRoomModal } from "@/components/JoinRoomModal";
 import { getActiveJamClient } from "@/lib/jamClient";
 import { generateRoomCode } from "@/lib/jamProtocol";
 import { getFactoryGroove } from "@/store/factoryGrooves";
+import { useExportStore } from "@/store/useExportStore";
 import { useJamStore } from "@/store/jamStore";
 import {
   LANE_LABELS,
@@ -27,10 +30,14 @@ import {
 import { type CameraPreset, useSynthStore } from "@/store/useSynthStore";
 import { useTelemetryStore } from "@/store/useTelemetryStore";
 
-const CAMERA_OPTIONS: readonly { id: CameraPreset; label: string }[] = [
-  { id: "studio", label: "1: STUDIO" },
-  { id: "play", label: "2: PLAY" },
-  { id: "oled", label: "3: OLED MACRO" },
+const CAMERA_OPTIONS: readonly {
+  id: CameraPreset;
+  label: string;
+  shortLabel: string;
+}[] = [
+  { id: "studio", label: "1: STUDIO", shortLabel: "1" },
+  { id: "play", label: "2: PLAY", shortLabel: "2" },
+  { id: "oled", label: "3: OLED MACRO", shortLabel: "3" },
 ];
 
 export function StudioHud() {
@@ -67,6 +74,9 @@ export function StudioHud() {
   const fps = useTelemetryStore((s) => s.fps);
   const dpr = useTelemetryStore((s) => s.dpr);
 
+  const wavMode = useExportStore((s) => s.wavMode);
+  const wavElapsedSec = useExportStore((s) => s.wavElapsedSec);
+
   const router = useRouter();
   const roomCode = useJamStore((s) => s.roomCode);
   const connectionStatus = useJamStore((s) => s.connectionStatus);
@@ -79,6 +89,7 @@ export function StudioHud() {
   const clearHudToast = useJamStore((s) => s.clearHudToast);
 
   const [showJoinModal, setShowJoinModal] = useState(false);
+  const [showSharePopover, setShowSharePopover] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   const [editingCallsign, setEditingCallsign] = useState(false);
   const [callsignDraft, setCallsignDraft] = useState("");
@@ -210,15 +221,17 @@ export function StudioHud() {
     : showShortcuts
       ? "text-white font-semibold"
       : "text-white/55 hover:text-white/90";
+  const isWavRecording = wavMode !== "idle";
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 flex flex-col justify-between">
       {/* 1. Top Whisper-Thin Telemetry Bar (Full-Width, 44px Height) */}
-      <header className="pointer-events-auto grid h-11 w-full grid-cols-[1fr_auto_1fr] items-center border-b border-white/[0.07] bg-[#0B0D0F]/72 px-5 backdrop-blur-md">
+      <header className="pointer-events-auto grid h-11 w-full grid-cols-[1fr_auto_1fr] items-center gap-1.5 border-b border-white/[0.07] bg-[#0B0D0F]/72 px-3 backdrop-blur-md sm:gap-2 sm:px-5">
         {/* Left: Wordmark + Safe Audio Status + Foley Mute */}
-        <div className="flex min-w-0 items-center gap-3.5">
-          <span className="whitespace-nowrap font-mono text-[11px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-            CHRONODECK // MK-I
+        <div className="flex min-w-0 items-center gap-2.5 sm:gap-3.5">
+          <span className="whitespace-nowrap font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2] sm:text-[11px]">
+            <span className="sm:hidden">CHRONODECK</span>
+            <span className="hidden sm:inline">CHRONODECK // MK-I</span>
           </span>
           <button
             type="button"
@@ -264,33 +277,62 @@ export function StudioHud() {
           <button
             type="button"
             onClick={() => setFinish("FIELD_SILVER")}
-            className={`cursor-pointer whitespace-nowrap rounded-[4px] px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] transition-all duration-150 ${
+            className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.12em] transition-all duration-150 sm:px-3 sm:text-[10px] sm:tracking-[0.14em] ${
               isSilver
                 ? "bg-[#E8EAEF] font-semibold text-[#111317]"
                 : "text-[#8A9099] hover:text-[#ECEEF2]"
             }`}
           >
-            FIELD SILVER
+            <span className="sm:hidden">SILVER</span>
+            <span className="hidden sm:inline">FIELD SILVER</span>
           </button>
           <button
             type="button"
             onClick={() => setFinish("STEALTH_GRAPHITE")}
-            className={`cursor-pointer whitespace-nowrap rounded-[4px] px-3 py-1 font-mono text-[10px] uppercase tracking-[0.14em] transition-all duration-150 ${
+            className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2 py-1 font-mono text-[9.5px] uppercase tracking-[0.12em] transition-all duration-150 sm:px-3 sm:text-[10px] sm:tracking-[0.14em] ${
               !isSilver
                 ? "bg-[#E8EAEF] font-semibold text-[#111317]"
                 : "text-[#8A9099] hover:text-[#ECEEF2]"
             }`}
           >
-            STEALTH GRAPHITE
+            <span className="sm:hidden">GRAPHITE</span>
+            <span className="hidden sm:inline">STEALTH GRAPHITE</span>
           </button>
         </div>
 
-        {/* Right: Telemetry Readout + Multiplayer Room Controls / Create CTA */}
-        <div className="flex items-center justify-end gap-3 justify-self-end">
-          <div className="hidden items-center gap-3 whitespace-nowrap font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#717882] md:flex">
+        {/* Right: Telemetry Readout + Export/Share + Room Controls */}
+        <div className="flex items-center justify-end gap-1.5 justify-self-end sm:gap-2.5">
+          <div className="hidden items-center gap-3 whitespace-nowrap font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#717882] xl:flex">
             <span>{fps} FPS</span>
             <span>DPR {dpr.toFixed(1)}</span>
           </div>
+
+          <button
+            type="button"
+            data-share-trigger="true"
+            onClick={() => setShowSharePopover((prev) => !prev)}
+            aria-expanded={showSharePopover}
+            title="Share patch URL, bounce lossless .WAV, or save snapshot card"
+            className={`inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[4px] border px-2 py-1 font-mono text-[10px] tabular-nums uppercase tracking-[0.13em] transition-colors sm:px-2.5 sm:py-1.5 ${
+              isWavRecording
+                ? "border-[#FF5500] bg-[#FF5500]/20 font-semibold text-[#FF8A50]"
+                : showSharePopover
+                  ? "border-white/[0.24] bg-white/[0.10] text-[#ECEEF2]"
+                  : "border-white/[0.10] bg-white/[0.04] text-[#B8BEC8] hover:border-white/[0.20] hover:bg-white/[0.08] hover:text-[#ECEEF2]"
+            }`}
+          >
+            {isWavRecording ? (
+              <>
+                <span className="h-1.5 w-1.5 rounded-full bg-[#FF5500]" />
+                <span>WAV {wavElapsedSec.toFixed(1)}S</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="h-3 w-3" />
+                <span className="hidden sm:inline">SHARE</span>
+              </>
+            )}
+          </button>
 
           {roomCode ? (
             <div className="flex items-center gap-2 font-mono">
@@ -405,20 +447,21 @@ export function StudioHud() {
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 sm:gap-2">
               <button
                 type="button"
                 onClick={() => setShowJoinModal(true)}
-                className="cursor-pointer whitespace-nowrap rounded-[4px] border border-white/[0.10] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#B8BEC8] transition-colors hover:border-white/[0.20] hover:bg-white/[0.08] hover:text-[#ECEEF2]"
+                className="hidden cursor-pointer whitespace-nowrap rounded-[4px] border border-white/[0.10] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#B8BEC8] transition-colors hover:border-white/[0.20] hover:bg-white/[0.08] hover:text-[#ECEEF2] sm:inline-flex"
               >
                 JOIN
               </button>
               <button
                 type="button"
                 onClick={handleCreateRoom}
-                className="cursor-pointer whitespace-nowrap rounded-[4px] bg-[#FF5500] px-3.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#111317] transition-colors hover:bg-[#FF661A] active:translate-y-px"
+                className="cursor-pointer whitespace-nowrap rounded-[4px] bg-[#FF5500] px-2.5 py-1 font-mono text-[10px] font-semibold uppercase tracking-[0.13em] text-[#111317] transition-colors hover:bg-[#FF661A] active:translate-y-px sm:px-3.5 sm:py-1.5 sm:tracking-[0.14em]"
               >
-                CREATE JAM ROOM
+                <span className="sm:hidden">JAM</span>
+                <span className="hidden sm:inline">CREATE JAM ROOM</span>
               </button>
             </div>
           )}
@@ -480,7 +523,7 @@ export function StudioHud() {
       )}
 
       {/* 2. Bottom Edge Floating Controls (90%+ Open 3D Stage) */}
-      <footer className="flex items-center justify-between gap-3 px-5 pb-4">
+      <footer className="flex items-center justify-between gap-2 px-3 pb-3 sm:gap-3 sm:px-5 sm:pb-4">
         {/* Bottom-Left: Recessed Camera Selector + Synth Patch Selector */}
         <div className="flex items-center gap-2">
           <nav
@@ -494,13 +537,14 @@ export function StudioHud() {
                   key={opt.id}
                   type="button"
                   onClick={() => setCameraPreset(opt.id)}
-                  className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2 py-1 font-mono text-[10px] tabular-nums uppercase tracking-[0.13em] transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2.5 py-1 font-mono text-[10px] tabular-nums uppercase tracking-[0.13em] transition-colors sm:px-2 ${
                     active
                       ? "bg-white/[0.10] font-medium text-[#ECEEF2]"
                       : "text-[#8A9099] hover:text-[#ECEEF2]"
                   }`}
                 >
-                  {opt.label}
+                  <span className="sm:hidden">{opt.shortLabel}</span>
+                  <span className="hidden sm:inline">{opt.label}</span>
                 </button>
               );
             })}
@@ -688,13 +732,20 @@ export function StudioHud() {
         </div>
       </footer>
 
-      {/* 3. Dark Braun Technical Spec Sheet Overlay */}
+      {/* 3. Export / Share / Adaptive GPU Popover */}
+      <ExportSharePopover
+        open={showSharePopover}
+        onClose={() => setShowSharePopover(false)}
+        roomCode={roomCode}
+      />
+
+      {/* 4. Dark Braun Technical Spec Sheet Overlay */}
       <HelpOverlay
         open={showShortcuts}
         onClose={() => setShowShortcuts(false)}
       />
 
-      {/* 4. Manual Room Code Join Modal */}
+      {/* 5. Manual Room Code Join Modal */}
       {showJoinModal && (
         <JoinRoomModal onClose={() => setShowJoinModal(false)} />
       )}

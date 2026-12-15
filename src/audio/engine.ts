@@ -2,6 +2,7 @@ import { AnalogDrumEngine } from "@/audio/drumEngine";
 import {
   clamp01,
   cutoffNormToHz,
+  getPatchDefinition,
   stepDurationSeconds,
 } from "@/audio/dspMath";
 import { MechanicalFoleyEngine } from "@/audio/foleyEngine";
@@ -18,6 +19,17 @@ import {
   getTapeEventsForStep,
   wrapTapeStep,
 } from "@/audio/tapeLooper";
+import {
+  calculateLoopFrameCount,
+  encodeStereoWavPcm16,
+  formatWavFilename,
+  MAX_LIVE_CAPTURE_SECONDS,
+  triggerBlobDownload,
+  WAV_CAPTURE_WORKLET_URL,
+} from "@/audio/wavExporter";
+import { useExportStore, type WavCaptureMode } from "@/store/useExportStore";
+import { useJamStore } from "@/store/jamStore";
+import { useSynthStore } from "@/store/useSynthStore";
 import type {
   AudioEngineAdapter,
   AudioStatus,
@@ -72,6 +84,16 @@ export interface VisualSyncFrame {
   loopNotes: Int16Array;
 }
 
+interface WavChunkMessage {
+  type: "chunk";
+  left: Float32Array;
+  right: Float32Array;
+  frames: number;
+  peak: number;
+  totalFrames: number;
+  done: boolean;
+}
+
 const WORKLET_URL = "/worklets/chronodeck-synth.js";
 const RING_BUFFER_SIZE = 64;
 const MAX_SLOT_LOOP_NOTES = 12;
@@ -79,9 +101,18 @@ const MAX_SLOT_LOOP_NOTES = 12;
 export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   private ctx: AudioContext | null = null;
   private synthNode: AudioWorkletNode | null = null;
+  private wavCaptureNode: AudioWorkletNode | null = null;
+  private wavSilentSink: GainNode | null = null;
   private fxChain: MasterFxChain | null = null;
   private drumEngine: AnalogDrumEngine | null = null;
   private foleyEngine: MechanicalFoleyEngine | null = null;
+
+  private wavChunksL: Float32Array[] = [];
+  private wavChunksR: Float32Array[] = [];
+  private wavCaptureActive = false;
+  private wavCaptureMode: WavCaptureMode = "idle";
+  private wavTargetFrames = 0;
+  private wavPendingFilename = "chronodeck.wav";
 
   private status: AudioStatus = "standby";
   private initPromise: Promise<void> | null = null;
@@ -226,7 +257,10 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     this.initPromise = (async () => {
       try {
         await resumePromise;
-        await ctx.audioWorklet.addModule(WORKLET_URL);
+        await Promise.all([
+          ctx.audioWorklet.addModule(WORKLET_URL),
+          ctx.audioWorklet.addModule(WAV_CAPTURE_WORKLET_URL),
+        ]);
 
         const fx = new MasterFxChain(ctx);
         const drums = new AnalogDrumEngine(ctx, fx.input);
@@ -239,10 +273,29 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
         });
         synth.connect(fx.input);
 
+        const wavCapture = new AudioWorkletNode(ctx, "chronodeck-wav-capture", {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          channelCount: 2,
+          channelCountMode: "explicit",
+          outputChannelCount: [2],
+        });
+        const silentSink = ctx.createGain();
+        silentSink.gain.value = 0;
+        fx.outputTap.connect(wavCapture);
+        wavCapture.connect(silentSink);
+        silentSink.connect(ctx.destination);
+
+        wavCapture.port.onmessage = (event: MessageEvent<WavChunkMessage>) => {
+          this.handleWavChunkMessage(event.data);
+        };
+
         this.fxChain = fx;
         this.drumEngine = drums;
         this.foleyEngine = foley;
         this.synthNode = synth;
+        this.wavCaptureNode = wavCapture;
+        this.wavSilentSink = silentSink;
 
         this.applyParameter("cutoff", this.params.cutoff);
         this.applyParameter("resonance", this.params.resonance);
@@ -869,6 +922,148 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     this.foleyEngine?.playTapeScrub(direction);
   }
 
+  public triggerFoleyShutter(): void {
+    this.foleyEngine?.playCameraShutter();
+  }
+
+  private handleWavChunkMessage(msg: WavChunkMessage | undefined): void {
+    if (!msg || msg.type !== "chunk" || !this.wavCaptureActive) return;
+    if (msg.frames > 0 && msg.left.length > 0 && msg.right.length > 0) {
+      this.wavChunksL.push(msg.left);
+      this.wavChunksR.push(msg.right);
+    }
+
+    const sampleRate = this.ctx?.sampleRate ?? 48000;
+    const elapsedSec = msg.totalFrames / sampleRate;
+    useExportStore.getState().updateWavProgress(elapsedSec, msg.peak);
+
+    if (msg.done) {
+      this.finalizeWavCapture(sampleRate);
+    }
+  }
+
+  private finalizeWavCapture(sampleRate: number): void {
+    const mode = this.wavCaptureMode;
+    const targetFrames = this.wavTargetFrames;
+    const filename = this.wavPendingFilename;
+    const chunksL = this.wavChunksL;
+    const chunksR = this.wavChunksR;
+
+    // Release chunk references immediately so GC can reclaim Float32 buffers
+    this.wavChunksL = [];
+    this.wavChunksR = [];
+    this.wavCaptureActive = false;
+    this.wavCaptureMode = "idle";
+    this.wavTargetFrames = 0;
+
+    try {
+      const exactFrames = mode === "live" ? undefined : targetFrames;
+      const wavBuffer = encodeStereoWavPcm16(
+        chunksL,
+        chunksR,
+        sampleRate,
+        exactFrames
+      );
+      if (wavBuffer.byteLength > 44) {
+        triggerBlobDownload(
+          new Blob([wavBuffer], { type: "audio/wav" }),
+          filename
+        );
+        useJamStore.getState().showHudToast("WAV EXPORTED", filename);
+      }
+    } finally {
+      useExportStore.getState().resetWavStatus();
+    }
+  }
+
+  public async startWavLoopBounce(bars: 4 | 8): Promise<boolean> {
+    await this.unlock();
+    const ctx = this.ctx;
+    const captureNode = this.wavCaptureNode;
+    if (!ctx || !captureNode || this.status !== "ready") {
+      return false;
+    }
+
+    if (this.wavCaptureActive) {
+      this.wavChunksL = [];
+      this.wavChunksR = [];
+      this.wavCaptureActive = false;
+      captureNode.port.postMessage({ type: "stop" });
+    }
+
+    const patchName = getPatchDefinition(this.patchIndex).name;
+    const targetFrames = calculateLoopFrameCount(bars, this.bpm, ctx.sampleRate);
+    const targetSec = targetFrames / ctx.sampleRate;
+
+    this.wavCaptureMode = bars === 4 ? "loop-4" : "loop-8";
+    this.wavTargetFrames = targetFrames;
+    this.wavPendingFilename = formatWavFilename(this.bpm, patchName, `${bars}bar`);
+    this.wavChunksL = [];
+    this.wavChunksR = [];
+    this.wavCaptureActive = true;
+
+    useExportStore.getState().startWavStatus(this.wavCaptureMode, targetSec);
+
+    // Align transport & scheduler cleanly onto downbeat step 0
+    const synthStore = useSynthStore.getState();
+    synthStore.syncStepFromAudio(0, null, 0, []);
+    if (!synthStore.isPlaying) {
+      synthStore.playTransport();
+    }
+    this.syncTransportPhase({
+      isPlaying: true,
+      bpm: this.bpm,
+      nextTapeStep: 0,
+      delaySeconds: 0.008,
+      forceResync: true,
+    });
+
+    captureNode.port.postMessage({
+      type: "start",
+      maxFrames: targetFrames,
+    });
+    return true;
+  }
+
+  public async startWavLiveCapture(): Promise<boolean> {
+    await this.unlock();
+    const ctx = this.ctx;
+    const captureNode = this.wavCaptureNode;
+    if (!ctx || !captureNode || this.status !== "ready") {
+      return false;
+    }
+
+    if (this.wavCaptureActive) {
+      this.stopWavLiveCapture();
+      return false;
+    }
+
+    const patchName = getPatchDefinition(this.patchIndex).name;
+    const maxFrames = Math.round(MAX_LIVE_CAPTURE_SECONDS * ctx.sampleRate);
+
+    this.wavCaptureMode = "live";
+    this.wavTargetFrames = maxFrames;
+    this.wavPendingFilename = formatWavFilename(this.bpm, patchName, "live");
+    this.wavChunksL = [];
+    this.wavChunksR = [];
+    this.wavCaptureActive = true;
+
+    useExportStore
+      .getState()
+      .startWavStatus("live", MAX_LIVE_CAPTURE_SECONDS);
+
+    captureNode.port.postMessage({
+      type: "start",
+      maxFrames,
+    });
+    return true;
+  }
+
+  public stopWavLiveCapture(): void {
+    if (!this.wavCaptureActive || !this.wavCaptureNode) return;
+    this.wavCaptureNode.port.postMessage({ type: "stop" });
+  }
+
   public copyTimeDomainData(target: Float32Array<ArrayBuffer>): number {
     if (!this.fxChain || this.status !== "ready") {
       target.fill(0);
@@ -887,6 +1082,13 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
   public dispose(): void {
     this.stopScheduler();
+    this.wavChunksL = [];
+    this.wavChunksR = [];
+    this.wavCaptureActive = false;
+    this.wavCaptureMode = "idle";
+    useExportStore.getState().resetWavStatus();
+    this.wavCaptureNode?.disconnect();
+    this.wavSilentSink?.disconnect();
     this.synthNode?.disconnect();
     this.drumEngine?.dispose();
     this.foleyEngine?.dispose();
@@ -894,6 +1096,8 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     if (this.ctx && this.ctx.state !== "closed") {
       void this.ctx.close();
     }
+    this.wavCaptureNode = null;
+    this.wavSilentSink = null;
     this.synthNode = null;
     this.drumEngine = null;
     this.foleyEngine = null;

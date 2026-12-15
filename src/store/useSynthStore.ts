@@ -7,6 +7,7 @@ import type {
   SynthPatchParams,
 } from "@/audio/types";
 import type { RoomSynthSnapshot } from "@/lib/jamProtocol";
+import type { PatchCodecPayload } from "@/lib/patchCodec";
 import {
   cloneDrumLanes,
   cloneSynthSteps,
@@ -295,6 +296,7 @@ export interface SynthState {
     bpm: number,
     scrubDir?: -1 | 1
   ) => void;
+  hydrateFromPatchPayload: (payload: PatchCodecPayload) => void;
 }
 
 export const INITIAL_KNOBS: SynthPatchParams = {
@@ -1311,7 +1313,46 @@ export const useSynthStore = create<SynthState>((set, get) => ({
           : {}),
       };
     }),
+
+  hydrateFromPatchPayload: (payload) =>
+    set((state) => {
+      const drums = cloneDrumLanes(payload.drumLanes);
+      const synth = cloneSynthSteps(payload.synthSteps);
+      const tracks = cloneTapeTracks(payload.tapeTracks);
+      return {
+        finish: payload.finish,
+        patchIndex: payload.patchIndex,
+        bpm: payload.bpm,
+        swing: payload.swing,
+        patternLength: payload.patternLength,
+        tapeQuantize: payload.tapeQuantize,
+        knobs: { ...payload.knobs },
+        drumLanes: drums,
+        synthSteps: synth,
+        tapeTracks: tracks,
+        activeGrooveId: null,
+        currentStep: state.currentStep % payload.patternLength,
+        sequencerSteps: extractLaneBooleanMask(state.selectedLane, drums, synth),
+        undoStack: [],
+      };
+    }),
 }));
+
+export function extractPatchCodecPayload(): PatchCodecPayload {
+  const s = useSynthStore.getState();
+  return {
+    finish: s.finish,
+    patchIndex: s.patchIndex,
+    bpm: s.bpm,
+    swing: s.swing,
+    patternLength: s.patternLength,
+    tapeQuantize: s.tapeQuantize,
+    knobs: { ...s.knobs },
+    drumLanes: cloneDrumLanes(s.drumLanes),
+    synthSteps: cloneSynthSteps(s.synthSteps),
+    tapeTracks: cloneTapeTracks(s.tapeTracks),
+  };
+}
 
 export function extractRoomSynthSnapshot(): RoomSynthSnapshot {
   const s = useSynthStore.getState();

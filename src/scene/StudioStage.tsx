@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo } from "react";
 import { ContactShadows, Environment, Lightformer } from "@react-three/drei";
-import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Canvas } from "@react-three/fiber";
 import { Bloom, EffectComposer } from "@react-three/postprocessing";
 import * as THREE from "three";
 import { useSynthStore } from "@/store/useSynthStore";
 import { useTelemetryStore } from "@/store/useTelemetryStore";
 import { CameraRig } from "@/scene/CameraRig";
 import { ChronoDeckModel } from "@/scene/ChronoDeckModel";
+import { PerformanceRig } from "@/scene/PerformanceRig";
+import { QUALITY_PROFILES } from "@/scene/performanceTier";
 
 function createCycloramaGeometry(): THREE.BufferGeometry {
   // Smooth studio sweep: flat floor from Z=+8 to -2.2, curved cove radius 2.6, vertical backdrop up to Y=7
@@ -104,35 +106,18 @@ function StudioBackdrop() {
   );
 }
 
-function TelemetryProbe() {
-  const gl = useThree((s) => s.gl);
-  const framesRef = useRef(0);
-  const elapsedRef = useRef(0);
-
-  useFrame((_, delta) => {
-    framesRef.current += 1;
-    elapsedRef.current += delta;
-    if (elapsedRef.current >= 0.5) {
-      const fps = Math.round(framesRef.current / elapsedRef.current);
-      const dpr = gl.getPixelRatio();
-      useTelemetryStore.getState().setTelemetry(fps, dpr);
-      framesRef.current = 0;
-      elapsedRef.current = 0;
-    }
-  });
-
-  return null;
-}
-
 export function StudioStage() {
   const finish = useSynthStore((s) => s.finish);
+  const effectiveQualityTier = useTelemetryStore((s) => s.effectiveQualityTier);
+  const profile = QUALITY_PROFILES[effectiveQualityTier];
   const isSilver = finish === "FIELD_SILVER";
 
   return (
     <Canvas
+      className="touch-none select-none"
       shadows
-      dpr={[1, 2]}
-      camera={{ position: [1.95, 1.85, 2.45], fov: 34, near: 0.05, far: 30 }}
+      dpr={[1, profile.maxDpr]}
+      camera={{ position: [1.95, 1.85, 2.45], fov: 34, near: 0.05, far: 35 }}
       gl={{
         antialias: true,
         powerPreference: "high-performance",
@@ -187,7 +172,10 @@ export function StudioStage() {
         intensity={isSilver ? 1.55 : 2.05}
         color="#FFFDF9"
         castShadow
-        shadow-mapSize={[2048, 2048]}
+        shadow-mapSize={[
+          profile.directionalShadowMapSize,
+          profile.directionalShadowMapSize,
+        ]}
         shadow-camera-near={1}
         shadow-camera-far={14}
         shadow-camera-left={-2.6}
@@ -212,24 +200,26 @@ export function StudioStage() {
         scale={6.8}
         blur={1.8}
         far={1.1}
-        resolution={512}
+        resolution={profile.contactShadowResolution}
         color="#000000"
       />
 
       {/* GSAP Choreographed Camera + Floor-Safe OrbitControls */}
       <CameraRig />
 
-      {/* Selective HDR Bloom strictly for emissive LEDs (luminance > 1.08) */}
-      <EffectComposer multisampling={4}>
-        <Bloom
-          mipmapBlur
-          luminanceThreshold={1.08}
-          luminanceSmoothing={0.18}
-          intensity={0.55}
-        />
-      </EffectComposer>
+      {/* Selective HDR Bloom strictly for emissive LEDs (disabled cleanly in ECO tier) */}
+      {profile.enableBloom && (
+        <EffectComposer multisampling={profile.bloomMultisampling}>
+          <Bloom
+            mipmapBlur
+            luminanceThreshold={1.08}
+            luminanceSmoothing={0.18}
+            intensity={0.55}
+          />
+        </EffectComposer>
+      )}
 
-      <TelemetryProbe />
+      <PerformanceRig />
     </Canvas>
   );
 }

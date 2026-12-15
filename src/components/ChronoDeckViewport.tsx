@@ -4,6 +4,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AudioBridge } from "@/components/AudioBridge";
 import { JamRoomBridge } from "@/components/JamRoomBridge";
 import { KeyboardController } from "@/components/KeyboardController";
+import { PatchUrlBridge } from "@/components/PatchUrlBridge";
 import { StudioHud } from "@/components/StudioHud";
 import { StudioStage } from "@/scene/StudioStage";
 
@@ -61,11 +62,12 @@ interface ChronoDeckViewportProps {
 export function ChronoDeckViewport({ roomCode }: ChronoDeckViewportProps) {
   return (
     <WebGLBoundary>
-      <main className="relative h-screen w-screen overflow-hidden">
+      <main className="relative h-screen w-screen touch-none select-none overflow-hidden">
         <StudioStage />
         <StudioHud />
         <KeyboardController />
         <AudioBridge />
+        {!roomCode ? <PatchUrlBridge /> : null}
         {roomCode ? <JamRoomBridge roomCode={roomCode} /> : null}
       </main>
     </WebGLBoundary>

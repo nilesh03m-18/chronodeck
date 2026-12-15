@@ -203,17 +203,17 @@ export function HelpOverlay({ open, onClose }: HelpOverlayProps) {
           </div>
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              CAMERA &amp; FINISH
+              SHARE, .WAV &amp; TOUCH
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              1 STUDIO · 2 PLAY · 3 OLED · TOP FINISH SWITCH
+              SHARE ?P=URL / 16-BIT .WAV / PNG · MULTI-TOUCH CHORDS
             </div>
           </div>
         </div>
 
         {/* Footer */}
         <div className="mt-3.5 flex items-center justify-between text-[10px] uppercase tracking-[0.14em] text-[#717882]">
-          <span>24-KEY CHROMATIC · 16-STEP SEQUENCER</span>
+          <span>1–3 CAMERA · 24-KEY · 16-STEP SEQUENCER</span>
           <span>PRESS ESC OR ? TO DISMISS</span>
         </div>
       </div>

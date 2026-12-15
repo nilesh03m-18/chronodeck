@@ -15,6 +15,7 @@ export class MasterFxChain {
   private readonly ctx: AudioContext;
   public readonly input: GainNode;
   public readonly analyser: AnalyserNode;
+  public readonly outputTap: GainNode;
 
   private readonly tapePreGain: GainNode;
   private readonly tapeShaper: WaveShaperNode;
@@ -185,6 +186,7 @@ export class MasterFxChain {
 
     this.masterOut = ctx.createGain();
     this.masterOut.gain.value = 0.9;
+    this.outputTap = this.masterOut;
 
     this.dryGain.connect(this.dcBlocker);
     this.delayWetGain.connect(this.dcBlocker);
