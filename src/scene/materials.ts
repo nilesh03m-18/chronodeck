@@ -80,6 +80,24 @@ export interface HardwareMaterialBank {
   dispose: () => void;
 }
 
+let maxAnisotropyLimit = 16;
+
+/**
+ * Clamp anisotropic filtering to the WebGL context's hardware capability (up to 16x).
+ */
+export function configureTextureAnisotropy(gl: THREE.WebGLRenderer): number {
+  const maxSupported =
+    typeof gl.capabilities?.getMaxAnisotropy === "function"
+      ? gl.capabilities.getMaxAnisotropy()
+      : 16;
+  maxAnisotropyLimit = Math.max(1, Math.min(maxSupported, 16));
+  return maxAnisotropyLimit;
+}
+
+export function getTargetAnisotropy(): number {
+  return maxAnisotropyLimit;
+}
+
 /** Deterministic PRNG so procedural aluminum micro-grain is identical across sessions. */
 function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
@@ -91,7 +109,9 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function createMicroGrainTexture(): THREE.CanvasTexture {
+function createMicroGrainTexture(
+  anisotropy: number = getTargetAnisotropy()
+): THREE.CanvasTexture {
   const size = 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
@@ -122,26 +142,32 @@ function createMicroGrainTexture(): THREE.CanvasTexture {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = THREE.RepeatWrapping;
   texture.repeat.set(6, 2.5);
-  texture.anisotropy = 4;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = anisotropy;
   texture.needsUpdate = true;
   return texture;
 }
 
-function createRadialBrushedTexture(): THREE.CanvasTexture {
-  const size = 256;
+function createRadialBrushedTexture(
+  anisotropy: number = getTargetAnisotropy()
+): THREE.CanvasTexture {
+  const size = 512;
   const canvas = document.createElement("canvas");
   canvas.width = size;
   canvas.height = size;
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    const cx = size / 2;
-    const cy = size / 2;
+    ctx.scale(2, 2);
+    const logicalSize = 256;
+    const cx = logicalSize / 2;
+    const cy = logicalSize / 2;
     ctx.fillStyle = "#b8b8b8";
-    ctx.fillRect(0, 0, size, size);
+    ctx.fillRect(0, 0, logicalSize, logicalSize);
 
     const rand = mulberry32(0x4d4b31);
-    for (let r = 4; r < size * 0.52; r += 1) {
+    for (let r = 4; r < logicalSize * 0.52; r += 1) {
       const shade = Math.round(165 + (rand() - 0.5) * 44);
       ctx.strokeStyle = `rgb(${shade}, ${shade}, ${shade})`;
       ctx.lineWidth = 1.05;
@@ -154,7 +180,9 @@ function createRadialBrushedTexture(): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.ClampToEdgeWrapping;
-  texture.anisotropy = 4;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = anisotropy;
   texture.needsUpdate = true;
   return texture;
 }
@@ -169,16 +197,19 @@ export function createLabelTexture(options: {
   align?: CanvasTextAlign;
   subText?: string;
   subColor?: string;
+  anisotropy?: number;
 }): THREE.CanvasTexture {
   const width = options.width ?? 256;
   const height = options.height ?? 96;
   const fontSize = options.fontSize ?? 34;
+  const hiDpiScale = 2;
   const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = width * hiDpiScale;
+  canvas.height = height * hiDpiScale;
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
+    ctx.scale(hiDpiScale, hiDpiScale);
     ctx.clearRect(0, 0, width, height);
     ctx.fillStyle = options.color;
     ctx.textAlign = options.align ?? "center";
@@ -211,26 +242,31 @@ export function createLabelTexture(options: {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.anisotropy = options.anisotropy ?? getTargetAnisotropy();
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.magFilter = THREE.LinearFilter;
   texture.needsUpdate = true;
   return texture;
 }
 
-export function createEncoderDialTexture(color: string): THREE.CanvasTexture {
-  const size = 256;
+export function createEncoderDialTexture(
+  color: string,
+  anisotropy: number = getTargetAnisotropy()
+): THREE.CanvasTexture {
+  const logicalSize = 256;
+  const hiDpiScale = 2;
   const canvas = document.createElement("canvas");
-  canvas.width = size;
-  canvas.height = size;
+  canvas.width = logicalSize * hiDpiScale;
+  canvas.height = logicalSize * hiDpiScale;
   const ctx = canvas.getContext("2d");
 
   if (ctx) {
-    ctx.clearRect(0, 0, size, size);
-    const cx = size / 2;
-    const cy = size / 2;
-    const rOuter = size * 0.44;
-    const rInner = size * 0.39;
+    ctx.scale(hiDpiScale, hiDpiScale);
+    ctx.clearRect(0, 0, logicalSize, logicalSize);
+    const cx = logicalSize / 2;
+    const cy = logicalSize / 2;
+    const rOuter = logicalSize * 0.44;
+    const rInner = logicalSize * 0.39;
     const ticks = 21;
 
     ctx.strokeStyle = color;
@@ -253,16 +289,19 @@ export function createEncoderDialTexture(color: string): THREE.CanvasTexture {
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 8;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.anisotropy = anisotropy;
   texture.needsUpdate = true;
   return texture;
 }
 
 export function createHardwareMaterialBank(
-  initialFinish: ChassisFinish
+  initialFinish: ChassisFinish,
+  maxAnisotropy: number = getTargetAnisotropy()
 ): HardwareMaterialBank {
-  const microGrainMap = createMicroGrainTexture();
-  const radialBrushMap = createRadialBrushedTexture();
+  const microGrainMap = createMicroGrainTexture(maxAnisotropy);
+  const radialBrushMap = createRadialBrushedTexture(maxAnisotropy);
   const palette = FINISH_PALETTES[initialFinish];
   const isSilver = initialFinish === "FIELD_SILVER";
 

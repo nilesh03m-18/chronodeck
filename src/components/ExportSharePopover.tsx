@@ -15,7 +15,7 @@ import { getAudioEngine } from "@/audio/engine";
 import { MAX_LIVE_CAPTURE_SECONDS } from "@/audio/wavExporter";
 import { buildPatchShareUrl, encodePatchState } from "@/lib/patchCodec";
 import { captureAndDownloadSnapshotCard } from "@/lib/snapshotCard";
-import type { QualityOverride } from "@/scene/performanceTier";
+import { formatDprDisplay, type QualityOverride } from "@/scene/performanceTier";
 import { useExportStore } from "@/store/useExportStore";
 import { useJamStore } from "@/store/jamStore";
 import { extractPatchCodecPayload, useSynthStore } from "@/store/useSynthStore";
@@ -43,6 +43,7 @@ export function ExportSharePopover({
   const wavPeak = useExportStore((s) => s.wavPeak);
   const isCapturingSnapshot = useExportStore((s) => s.isCapturingSnapshot);
 
+  const dpr = useTelemetryStore((s) => s.dpr);
   const autoQualityTier = useTelemetryStore((s) => s.autoQualityTier);
   const qualityOverride = useTelemetryStore((s) => s.qualityOverride);
   const effectiveQualityTier = useTelemetryStore((s) => s.effectiveQualityTier);
@@ -283,7 +284,8 @@ export function ExportSharePopover({
           <span className="tabular-nums text-[#717882]">
             {qualityOverride === "AUTO"
               ? `AUTO · ${autoQualityTier}`
-              : effectiveQualityTier}
+              : effectiveQualityTier}{" "}
+            · DPR {formatDprDisplay(dpr)}
           </span>
         </div>
         <div

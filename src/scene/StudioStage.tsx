@@ -207,14 +207,17 @@ export function StudioStage() {
       {/* GSAP Choreographed Camera + Floor-Safe OrbitControls */}
       <CameraRig />
 
-      {/* Selective HDR Bloom strictly for emissive LEDs (disabled cleanly in ECO tier) */}
+      {/* Selective HDR Bloom strictly for emissive LEDs (disabled in BALANCED & ECO) */}
       {profile.enableBloom && (
-        <EffectComposer multisampling={profile.bloomMultisampling}>
+        <EffectComposer
+          multisampling={profile.bloomMultisampling}
+          resolutionScale={1}
+        >
           <Bloom
             mipmapBlur
-            luminanceThreshold={1.08}
-            luminanceSmoothing={0.18}
-            intensity={0.55}
+            luminanceThreshold={1.15}
+            luminanceSmoothing={0.08}
+            intensity={0.42}
           />
         </EffectComposer>
       )}

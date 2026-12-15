@@ -171,7 +171,7 @@ export class OledScreenRenderer {
   private readonly activeMidiBuf = new Int16Array(12);
   private activeMidiCount = 0;
 
-  constructor() {
+  constructor(anisotropy = 16) {
     this.canvas = document.createElement("canvas");
     this.canvas.width = OLED_WIDTH;
     this.canvas.height = OLED_HEIGHT;
@@ -179,10 +179,15 @@ export class OledScreenRenderer {
 
     this.texture = new THREE.CanvasTexture(this.canvas);
     this.texture.colorSpace = THREE.SRGBColorSpace;
-    this.texture.anisotropy = 8;
+    this.texture.anisotropy = anisotropy;
     this.texture.generateMipmaps = false;
     this.texture.minFilter = THREE.LinearFilter;
     this.texture.magFilter = THREE.LinearFilter;
+  }
+
+  public setAnisotropy(anisotropy: number): void {
+    this.texture.anisotropy = anisotropy;
+    this.texture.needsUpdate = true;
   }
 
   private collectActiveMidi(snapshot: OledSnapshot): void {

@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { RoundedBox } from "@react-three/drei";
-import { useFrame, type ThreeEvent } from "@react-three/fiber";
+import { useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioEngine } from "@/audio/engine";
 import { KNOB_ORDER } from "@/store/keyboardMap";
@@ -12,6 +12,7 @@ import { useSynthStore } from "@/store/useSynthStore";
 import { KeyboardAssembly } from "@/scene/KeyboardAssembly";
 import {
   applyFinishToMaterials,
+  configureTextureAnisotropy,
   createHardwareMaterialBank,
   createLabelTexture,
   FINISH_PALETTES,
@@ -62,12 +63,22 @@ function buildSpeakerGrid(): HoleOffset[] {
 const SPEAKER_HOLES = buildSpeakerGrid();
 
 export function ChronoDeckModel() {
+  const gl = useThree((s) => s.gl);
   const finish = useSynthStore((s) => s.finish);
+  const maxAnisotropy = useMemo(() => configureTextureAnisotropy(gl), [gl]);
+
   const materials = useMemo(
-    () => createHardwareMaterialBank(useSynthStore.getState().finish),
-    []
+    () =>
+      createHardwareMaterialBank(
+        useSynthStore.getState().finish,
+        maxAnisotropy
+      ),
+    [maxAnisotropy]
   );
-  const oledRenderer = useMemo(() => new OledScreenRenderer(), []);
+  const oledRenderer = useMemo(
+    () => new OledScreenRenderer(maxAnisotropy),
+    [maxAnisotropy]
+  );
 
   const speakerMeshRef = useRef<THREE.InstancedMesh>(null);
   const waveBufferRef = useRef<Float32Array<ArrayBuffer>>(
@@ -118,8 +129,9 @@ export function ChronoDeckModel() {
       subColor: palette.silkscreenMuted,
       letterSpacing: 3,
       align: "left",
+      anisotropy: maxAnisotropy,
     });
-  }, [palette.silkscreenPrimary, palette.silkscreenMuted]);
+  }, [palette.silkscreenPrimary, palette.silkscreenMuted, maxAnisotropy]);
 
   useEffect(() => {
     return () => {

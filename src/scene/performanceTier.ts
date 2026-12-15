@@ -23,8 +23,8 @@ export const QUALITY_PROFILES: Readonly<Record<QualityTier, QualityProfile>> = {
   },
   BALANCED: {
     tier: "BALANCED",
-    maxDpr: 1.5,
-    enableBloom: true,
+    maxDpr: 2,
+    enableBloom: false,
     bloomMultisampling: 0,
     contactShadowResolution: 256,
     directionalShadowMapSize: 1024,
@@ -39,14 +39,18 @@ export const QUALITY_PROFILES: Readonly<Record<QualityTier, QualityProfile>> = {
   },
 };
 
+export const STARTUP_WARMUP_MS = 5000;
 export const DOWNGRADE_COOLING_MS = 8000;
-export const ECO_FPS_THRESHOLD = 38;
-export const BALANCED_FPS_THRESHOLD = 48;
-export const RECOVER_TO_BALANCED_FPS = 54;
-export const RECOVER_TO_HIGH_FPS = 57;
+export const BALANCED_FPS_THRESHOLD = 30;
+export const BALANCED_DOWNGRADE_MS = 3000;
+export const ECO_FPS_THRESHOLD = 24;
+export const ECO_DOWNGRADE_MS = 3000;
+export const RECOVER_TO_BALANCED_FPS = 45;
+export const RECOVER_TO_HIGH_FPS = 52;
 
 export interface PerformanceHysteresisState {
   tier: QualityTier;
+  startedAtMs: number;
   lowFpsSinceMs: number | null;
   ecoFpsSinceMs: number | null;
   highFpsSinceMs: number | null;
@@ -54,10 +58,12 @@ export interface PerformanceHysteresisState {
 }
 
 export function createPerformanceHysteresisState(
-  initialTier: QualityTier = "HIGH"
+  initialTier: QualityTier = "HIGH",
+  startedAtMs = 0
 ): PerformanceHysteresisState {
   return {
     tier: initialTier,
+    startedAtMs,
     lowFpsSinceMs: null,
     ecoFpsSinceMs: null,
     highFpsSinceMs: null,
@@ -66,7 +72,34 @@ export function createPerformanceHysteresisState(
 }
 
 /**
- * Hysteresis state machine preventing GPU tier oscillation across noisy frame timings.
+ * Clamp native devicePixelRatio cleanly against the active GPU tier cap without ever blurring below 1.0.
+ */
+export function computeTargetDpr(
+  nativeDevicePixelRatio: number,
+  tier: QualityTier
+): number {
+  const safeNative =
+    Number.isFinite(nativeDevicePixelRatio) && nativeDevicePixelRatio > 0
+      ? nativeDevicePixelRatio
+      : 1;
+  return Math.max(1, Math.min(safeNative, QUALITY_PROFILES[tier].maxDpr));
+}
+
+/**
+ * Format DPR cleanly (e.g. 2 -> "2.0", 1.5 -> "1.5", 1.25 -> "1.25").
+ */
+export function formatDprDisplay(dpr: number): string {
+  const safe = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  const rounded2 = Math.round(safe * 100) / 100;
+  if (Math.abs(rounded2 * 10 - Math.round(rounded2 * 10)) < 0.01) {
+    return rounded2.toFixed(1);
+  }
+  return rounded2.toFixed(2);
+}
+
+/**
+ * Hysteresis state machine preventing GPU tier oscillation across noisy frame timings
+ * and protecting startup shader/AudioWorklet initialization with a 5-second grace period.
  */
 export function evaluateQualityTransition(
   prev: PerformanceHysteresisState,
@@ -77,20 +110,37 @@ export function evaluateQualityTransition(
     return prev;
   }
 
-  const { tier, lastDowngradeAtMs } = prev;
+  const { tier, startedAtMs, lastDowngradeAtMs } = prev;
+  if (nowMs - startedAtMs < STARTUP_WARMUP_MS) {
+    if (
+      prev.lowFpsSinceMs !== null ||
+      prev.ecoFpsSinceMs !== null ||
+      prev.highFpsSinceMs !== null
+    ) {
+      return {
+        tier,
+        startedAtMs,
+        lowFpsSinceMs: null,
+        ecoFpsSinceMs: null,
+        highFpsSinceMs: null,
+        lastDowngradeAtMs,
+      };
+    }
+    return prev;
+  }
+
   let { lowFpsSinceMs, ecoFpsSinceMs, highFpsSinceMs } = prev;
 
-  // 1. Track sustained low FPS for downgrade
+  // 1. Track sustained low FPS for downgrade (shed bloom/shadows in BALANCED before ever reducing DPR in ECO)
   if (fps < ECO_FPS_THRESHOLD) {
     ecoFpsSinceMs = ecoFpsSinceMs ?? nowMs;
     lowFpsSinceMs = lowFpsSinceMs ?? nowMs;
     highFpsSinceMs = null;
 
-    const ecoDuration = nowMs - ecoFpsSinceMs;
-    const requiredEcoDuration = tier === "HIGH" ? 2000 : 1500;
-    if (tier !== "ECO" && ecoDuration >= requiredEcoDuration) {
+    if (tier !== "ECO" && nowMs - ecoFpsSinceMs >= ECO_DOWNGRADE_MS) {
       return {
         tier: "ECO",
+        startedAtMs,
         lowFpsSinceMs: null,
         ecoFpsSinceMs: null,
         highFpsSinceMs: null,
@@ -104,9 +154,10 @@ export function evaluateQualityTransition(
   if (fps < BALANCED_FPS_THRESHOLD) {
     lowFpsSinceMs = lowFpsSinceMs ?? nowMs;
     highFpsSinceMs = null;
-    if (tier === "HIGH" && nowMs - lowFpsSinceMs >= 2500) {
+    if (tier === "HIGH" && nowMs - lowFpsSinceMs >= BALANCED_DOWNGRADE_MS) {
       return {
         tier: "BALANCED",
+        startedAtMs,
         lowFpsSinceMs: null,
         ecoFpsSinceMs: null,
         highFpsSinceMs: null,
@@ -125,6 +176,7 @@ export function evaluateQualityTransition(
       if (nowMs - highFpsSinceMs >= 4000) {
         return {
           tier: "BALANCED",
+          startedAtMs,
           lowFpsSinceMs: null,
           ecoFpsSinceMs: null,
           highFpsSinceMs: null,
@@ -136,6 +188,7 @@ export function evaluateQualityTransition(
       if (nowMs - highFpsSinceMs >= 5000) {
         return {
           tier: "HIGH",
+          startedAtMs,
           lowFpsSinceMs: null,
           ecoFpsSinceMs: null,
           highFpsSinceMs: null,
@@ -151,6 +204,7 @@ export function evaluateQualityTransition(
 
   return {
     tier,
+    startedAtMs,
     lowFpsSinceMs,
     ecoFpsSinceMs,
     highFpsSinceMs,

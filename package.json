@@ -2,6 +2,7 @@
   "name": "chronodeck",
   "version": "0.1.0",
   "private": true,
+  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "dev": "next dev",
     "dev:jam": "tsx watch server/jam-server.ts",

@@ -20,6 +20,7 @@ import { HelpOverlay } from "@/components/HelpOverlay";
 import { JoinRoomModal } from "@/components/JoinRoomModal";
 import { getActiveJamClient } from "@/lib/jamClient";
 import { generateRoomCode } from "@/lib/jamProtocol";
+import { formatDprDisplay } from "@/scene/performanceTier";
 import { getFactoryGroove } from "@/store/factoryGrooves";
 import { useExportStore } from "@/store/useExportStore";
 import { useJamStore } from "@/store/jamStore";
@@ -306,7 +307,7 @@ export function StudioHud() {
         <div className="flex items-center justify-end gap-1.5 justify-self-end sm:gap-2.5">
           <div className="hidden items-center gap-3 whitespace-nowrap font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#717882] xl:flex">
             <span>{fps} FPS</span>
-            <span>DPR {dpr.toFixed(1)}</span>
+            <span>DPR {formatDprDisplay(dpr)}</span>
           </div>
 
           <button
