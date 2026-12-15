@@ -6,6 +6,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioEngine } from "@/audio/engine";
 import { KNOB_ORDER } from "@/store/keyboardMap";
+import { useJamStore } from "@/store/jamStore";
 import { useSynthStore } from "@/store/useSynthStore";
 import { KeyboardAssembly } from "@/scene/KeyboardAssembly";
 import {
@@ -159,6 +160,7 @@ export function ChronoDeckModel() {
     const audioRms = engine.copyTimeDomainData(waveBufferRef.current);
     engine.copyFrequencyData(fftBufferRef.current);
     const updated = useSynthStore.getState();
+    const jam = useJamStore.getState();
 
     oledRenderer.render(
       {
@@ -194,6 +196,9 @@ export function ChronoDeckModel() {
         waveform: waveBufferRef.current,
         fftData: fftBufferRef.current,
         audioRms,
+        jamRoomCode: jam.roomCode,
+        jamPlayerCount: jam.players.length,
+        activityToast: jam.oledActivityToast,
       },
       delta
     );

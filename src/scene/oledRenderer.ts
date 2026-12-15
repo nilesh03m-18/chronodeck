@@ -44,6 +44,8 @@ export const OLED_MODES: readonly OledMode[] = [
 
 export const TRANSIENT_OVERLAY_DURATION_MS = 1400;
 export const TRANSIENT_OVERLAY_FADE_MS = 350;
+export const ACTIVITY_TOAST_DURATION_MS = 1500;
+export const ACTIVITY_TOAST_FADE_MS = 350;
 
 export function getNextOledMode(current: OledMode, delta = 1): OledMode {
   const idx = OLED_MODES.indexOf(current);
@@ -64,6 +66,20 @@ export function computeTransientOverlayAlpha(
   return Math.max(
     0,
     Math.min(1, (TRANSIENT_OVERLAY_DURATION_MS - elapsedMs) / TRANSIENT_OVERLAY_FADE_MS)
+  );
+}
+
+export function computeActivityToastAlpha(elapsedMs: number): number {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return 0;
+  if (elapsedMs >= ACTIVITY_TOAST_DURATION_MS) return 0;
+  const fadeStart = ACTIVITY_TOAST_DURATION_MS - ACTIVITY_TOAST_FADE_MS;
+  if (elapsedMs <= fadeStart) return 1;
+  return Math.max(
+    0,
+    Math.min(
+      1,
+      (ACTIVITY_TOAST_DURATION_MS - elapsedMs) / ACTIVITY_TOAST_FADE_MS
+    )
   );
 }
 
@@ -122,6 +138,9 @@ export interface OledSnapshot {
   waveform: Float32Array<ArrayBuffer> | null;
   fftData: Uint8Array<ArrayBuffer> | null;
   audioRms: number;
+  jamRoomCode?: string | null;
+  jamPlayerCount?: number;
+  activityToast?: { text: string; colorHex: string; createdAt: number } | null;
 }
 
 export class OledScreenRenderer {
@@ -233,6 +252,9 @@ export class OledScreenRenderer {
       tapeCount,
       trackFlags,
       laneSum,
+      snapshot.jamRoomCode ?? "",
+      snapshot.jamPlayerCount ?? 0,
+      snapshot.activityToast?.createdAt ?? 0,
     ].join("|");
   }
 
@@ -260,6 +282,9 @@ export class OledScreenRenderer {
       overlayElapsed,
       snapshot.activeKnob !== null
     );
+    const toastAlpha = snapshot.activityToast
+      ? computeActivityToastAlpha(snapshot.nowMs - snapshot.activityToast.createdAt)
+      : 0;
 
     // 60fps render cap
     this.frameAccumSec += clampedDt;
@@ -275,6 +300,7 @@ export class OledScreenRenderer {
       audioActive ||
       snapshot.isRecording ||
       overlayAlpha > 0.005 ||
+      toastAlpha > 0.005 ||
       Math.abs(this.scrubVelocity) > 0.02 ||
       staticSig !== this.lastStaticSig;
 
@@ -341,6 +367,16 @@ export class OledScreenRenderer {
     // 4. Transient 1.4s Knob Parameter Bar across all modes
     if (overlayAlpha > 0.005) {
       this.drawTransientKnobOverlay(ctx, snapshot, overlayAlpha);
+    }
+
+    // 5. Remote Multiplayer Activity Micro-Toast (1.5s)
+    if (toastAlpha > 0.005 && snapshot.activityToast) {
+      this.drawActivityToast(
+        ctx,
+        snapshot.activityToast,
+        toastAlpha,
+        overlayAlpha > 0.005
+      );
     }
 
     this.texture.needsUpdate = true;
@@ -439,7 +475,7 @@ export class OledScreenRenderer {
       `${patch.displayLabel} · ${snapshot.bpm.toFixed(1)} BPM · B${bar}:${String(
         stepInBar
       ).padStart(2, "0")}`,
-      598,
+      snapshot.jamRoomCode ? 566 : 598,
       36
     );
 
@@ -476,6 +512,15 @@ export class OledScreenRenderer {
       snapshot.isPlaying ? "#10B981" : "#334155",
       snapshot.isPlaying ? "#072619" : "#0D1117"
     );
+
+    if (snapshot.jamRoomCode) {
+      drawPill(
+        `RM ${snapshot.jamRoomCode} · ${snapshot.jamPlayerCount ?? 1}P`,
+        "#E2E8F0",
+        "#334155",
+        "#11161F"
+      );
+    }
   }
 
   private drawWaveformTrace(
@@ -1157,6 +1202,41 @@ export class OledScreenRenderer {
     ctx.fillRect(meterX, by + 18, meterW, 18);
     ctx.fillStyle = meta.oledAccentHex;
     ctx.fillRect(meterX, by + 18, Math.round(meterW * val), 18);
+
+    ctx.restore();
+  }
+
+  private drawActivityToast(
+    ctx: CanvasRenderingContext2D,
+    toast: { text: string; colorHex: string },
+    alpha: number,
+    stackAboveKnobBar: boolean
+  ): void {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    ctx.font = '700 16px "JetBrains Mono", ui-monospace, monospace';
+    const textW = ctx.measureText(toast.text).width;
+    const bw = Math.min(OLED_WIDTH - 56, Math.max(240, textW + 58));
+    const bh = 36;
+    const bx = (OLED_WIDTH - bw) / 2;
+    const by = stackAboveKnobBar ? 324 : 382;
+
+    ctx.fillStyle = "rgba(8, 11, 16, 0.94)";
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = toast.colorHex;
+    ctx.lineWidth = 1.6;
+    ctx.strokeRect(bx, by, bw, bh);
+
+    ctx.fillStyle = toast.colorHex;
+    ctx.beginPath();
+    ctx.arc(bx + 20, by + bh / 2, 5, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#ECEEF2";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(toast.text, bx + 34, by + bh / 2);
 
     ctx.restore();
   }

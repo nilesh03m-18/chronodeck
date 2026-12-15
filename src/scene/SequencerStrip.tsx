@@ -5,6 +5,7 @@ import { RoundedBox } from "@react-three/drei";
 import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioEngine } from "@/audio/engine";
+import { useJamStore } from "@/store/jamStore";
 import { SEQUENCER_STEPS, useSynthStore } from "@/store/useSynthStore";
 import {
   createLabelTexture,
@@ -48,6 +49,11 @@ function StepButton({ index, x, materials }: StepButtonProps) {
   );
 
   const buttonRef = useRef<THREE.Group>(null);
+  const flashLedMeshRef = useRef<THREE.Mesh>(null);
+  const flashLedMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const flashColorRef = useRef<THREE.Color>(new THREE.Color("#FF5500"));
+  const lastFlashAtRef = useRef<number>(0);
+  const lastFlashHexRef = useRef<string>("");
   const pressOffsetRef = useRef<number>(0);
 
   const palette = FINISH_PALETTES[finish];
@@ -71,9 +77,40 @@ function StepButton({ index, x, materials }: StepButtonProps) {
   useFrame((_, delta) => {
     const group = buttonRef.current;
     if (!group) return;
+
+    const flash = useJamStore.getState().remoteStepFlash[index];
+    if (flash && flash.updatedAt !== lastFlashAtRef.current) {
+      lastFlashAtRef.current = flash.updatedAt;
+      pressOffsetRef.current = KEY_TRAVEL * 0.72;
+    }
+
     const dt = Math.min(0.05, delta);
     pressOffsetRef.current *= Math.exp(-16 * dt);
     group.position.y = DECK_Y + 0.015 - pressOffsetRef.current;
+
+    const flashMesh = flashLedMeshRef.current;
+    const flashMat = flashLedMatRef.current;
+    if (flashMesh && flashMat) {
+      if (flash) {
+        const elapsed = Date.now() - flash.updatedAt;
+        if (elapsed >= 0 && elapsed < 650) {
+          const fade = Math.max(0, 1 - elapsed / 650);
+          if (flash.colorHex !== lastFlashHexRef.current) {
+            flashColorRef.current.set(flash.colorHex);
+            lastFlashHexRef.current = flash.colorHex;
+          }
+          flashMesh.visible = true;
+          flashMat.color.copy(flashColorRef.current);
+          flashMat.emissive.copy(flashColorRef.current);
+          flashMat.emissiveIntensity = 2.6 * fade;
+          flashMat.opacity = fade;
+          return;
+        }
+      }
+      flashMesh.visible = false;
+      flashMat.opacity = 0;
+      flashMat.emissiveIntensity = 0;
+    }
   });
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -113,6 +150,23 @@ function StepButton({ index, x, materials }: StepButtonProps) {
       </mesh>
       <mesh position={[0, BUTTON_H * 0.5 + 0.001, -0.025]} material={ledMat}>
         <cylinderGeometry args={[0.0075, 0.0075, 0.003, 14]} />
+      </mesh>
+      <mesh
+        ref={flashLedMeshRef}
+        position={[0, BUTTON_H * 0.5 + 0.0018, -0.025]}
+        visible={false}
+      >
+        <cylinderGeometry args={[0.0095, 0.0095, 0.0032, 14]} />
+        <meshStandardMaterial
+          ref={flashLedMatRef}
+          color="#FF5500"
+          emissive="#FF5500"
+          emissiveIntensity={0}
+          transparent
+          opacity={0}
+          toneMapped={false}
+          roughness={0.14}
+        />
       </mesh>
     </group>
   );

@@ -6,6 +6,7 @@ import type {
   SynthPatchId,
   SynthPatchParams,
 } from "@/audio/types";
+import type { RoomSynthSnapshot } from "@/lib/jamProtocol";
 import {
   cloneDrumLanes,
   cloneSynthSteps,
@@ -26,7 +27,9 @@ import {
   octaveToBaseMidi,
 } from "@/store/keyboardMap";
 import {
+  DRUM_LANE_ORDER,
   type DrumLanesState,
+  type DrumStepCell,
   type FactoryGrooveId,
   MAX_BPM,
   MAX_PATTERN_LENGTH,
@@ -46,6 +49,62 @@ import {
   TAPE_TOTAL_STEPS,
   type UndoSnapshot,
 } from "@/store/sequencerTypes";
+
+export type LocalSynthAction =
+  | {
+      type: "NOTE_ON";
+      midi: number;
+      velocity: number;
+      patchIndex: SynthPatchId;
+    }
+  | { type: "NOTE_OFF"; midi: number }
+  | { type: "RELEASE_ALL_NOTES"; released: number[] }
+  | { type: "KNOB_UPDATE"; knob: KnobId; value: number }
+  | {
+      type: "STEP_TOGGLE";
+      lane: SequencerLaneId;
+      stepIndex: number;
+      drumCell?: DrumStepCell;
+      synthCell?: SynthStepCell;
+    }
+  | { type: "GROOVE_LOAD"; grooveId: FactoryGrooveId }
+  | { type: "PATTERN_CLEAR"; scope: "lane" | "all"; lane?: SequencerLaneId }
+  | {
+      type: "PARAM_UPDATE";
+      bpm?: number;
+      swing?: number;
+      patchIndex?: SynthPatchId;
+      patternLength?: number;
+      tapeQuantize?: boolean;
+    }
+  | { type: "TAPE_EVENT_ADD"; trackId: TapeTrackId; event: TapeNoteEvent }
+  | {
+      type: "TAPE_TRACK_UPDATE";
+      action: "mute" | "solo" | "clear" | "undo";
+      trackId?: TapeTrackId;
+      value?: boolean;
+    }
+  | {
+      type: "TRANSPORT_SYNC";
+      isPlaying: boolean;
+      startStep: number;
+      bpm: number;
+      scrubDir?: -1 | 1;
+    };
+
+let jamOutboundSink: ((action: LocalSynthAction) => void) | null = null;
+
+export function registerJamOutboundSink(
+  sink: ((action: LocalSynthAction) => void) | null
+): void {
+  jamOutboundSink = sink;
+}
+
+function emitLocalAction(action: LocalSynthAction): void {
+  if (jamOutboundSink) {
+    jamOutboundSink(action);
+  }
+}
 
 export { SEQUENCER_STEPS };
 
@@ -202,6 +261,40 @@ export interface SynthState {
   cyclePatch: (delta: number) => void;
   toggleFoleyMuted: () => void;
   setMidiDeviceCount: (count: number) => void;
+
+  // Remote multiplayer synchronization actions (never re-emit outbound WS actions)
+  applyRemoteSnapshot: (snapshot: RoomSynthSnapshot) => void;
+  applyRemoteKnob: (id: KnobId, value: number) => void;
+  applyRemoteStepToggle: (
+    lane: SequencerLaneId,
+    stepIndex: number,
+    drumCell?: DrumStepCell,
+    synthCell?: SynthStepCell
+  ) => void;
+  applyRemotePatternClear: (
+    scope: "lane" | "all",
+    lane?: SequencerLaneId
+  ) => void;
+  applyRemoteParamUpdate: (params: {
+    bpm?: number;
+    swing?: number;
+    patchIndex?: SynthPatchId;
+    patternLength?: number;
+    tapeQuantize?: boolean;
+  }) => void;
+  applyRemoteTapeEvent: (trackId: TapeTrackId, event: TapeNoteEvent) => void;
+  applyRemoteTapeTrackUpdate: (
+    action: "mute" | "solo" | "clear" | "undo",
+    trackId?: TapeTrackId,
+    value?: boolean,
+    restoredState?: RoomSynthSnapshot
+  ) => void;
+  applyRemoteTransport: (
+    isPlaying: boolean,
+    tapeStep: number,
+    bpm: number,
+    scrubDir?: -1 | 1
+  ) => void;
 }
 
 export const INITIAL_KNOBS: SynthPatchParams = {
@@ -292,15 +385,18 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       cameraRequestVersion: state.cameraRequestVersion + 1,
     })),
 
-  setKnobValue: (id, value) =>
+  setKnobValue: (id, value) => {
+    const clamped = clamp01(value);
     set((state) => ({
       knobs: {
         ...state.knobs,
-        [id]: clamp01(value),
+        [id]: clamped,
       },
       lastTouchedKnob: id,
       lastKnobChangeAt: Date.now(),
-    })),
+    }));
+    emitLocalAction({ type: "KNOB_UPDATE", knob: id, value: clamped });
+  },
 
   nudgeKnob: (id, delta) => {
     const current = get().knobs[id];
@@ -318,23 +414,33 @@ export const useSynthStore = create<SynthState>((set, get) => ({
   setInteractingHardware: (interacting) =>
     set({ isInteractingHardware: interacting }),
 
-  shiftOctave: (delta) =>
+  shiftOctave: (delta) => {
+    const prevPressed = Object.keys(get().pressedNotes)
+      .map(Number)
+      .filter(Number.isFinite);
+    let shifted = false;
     set((state) => {
       const next = Math.min(
         MAX_OCTAVE,
         Math.max(MIN_OCTAVE, state.octave + delta)
       );
       if (next === state.octave) return state;
+      shifted = true;
       return {
         octave: next,
         pressedNotes: {},
         noteVelocities: {},
       };
-    }),
+    });
+    if (shifted && prevPressed.length > 0) {
+      emitLocalAction({ type: "RELEASE_ALL_NOTES", released: prevPressed });
+    }
+  },
 
-  pressNote: (midi, velocity = 0.85) =>
+  pressNote: (midi, velocity = 0.85) => {
+    const safeVel = clamp01(velocity);
+    const wasPressed = Boolean(get().pressedNotes[midi]);
     set((state) => {
-      const safeVel = clamp01(velocity);
       if (state.pressedNotes[midi]) {
         return {
           lastNote: midi,
@@ -346,9 +452,19 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         noteVelocities: { ...state.noteVelocities, [midi]: safeVel },
         lastNote: midi,
       };
-    }),
+    });
+    if (!wasPressed) {
+      emitLocalAction({
+        type: "NOTE_ON",
+        midi,
+        velocity: safeVel,
+        patchIndex: get().patchIndex,
+      });
+    }
+  },
 
-  releaseNote: (midi) =>
+  releaseNote: (midi) => {
+    if (!get().pressedNotes[midi]) return;
     set((state) => {
       if (!state.pressedNotes[midi]) return state;
       const next = { ...state.pressedNotes };
@@ -356,19 +472,39 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       delete next[midi];
       delete nextVel[midi];
       return { pressedNotes: next, noteVelocities: nextVel };
-    }),
+    });
+    emitLocalAction({ type: "NOTE_OFF", midi });
+  },
 
-  releaseAllNotes: () => set({ pressedNotes: {}, noteVelocities: {} }),
+  releaseAllNotes: () => {
+    const prevPressed = Object.keys(get().pressedNotes)
+      .map(Number)
+      .filter(Number.isFinite);
+    set({ pressedNotes: {}, noteVelocities: {} });
+    if (prevPressed.length > 0) {
+      emitLocalAction({ type: "RELEASE_ALL_NOTES", released: prevPressed });
+    }
+  },
 
   setDemoActiveNote: (midi) => set({ demoActiveNote: midi }),
 
-  playTransport: () =>
+  playTransport: () => {
+    const state = get();
     set({
       isPlaying: true,
       isDemoGroove: true,
-    }),
+    });
+    emitLocalAction({
+      type: "TRANSPORT_SYNC",
+      isPlaying: true,
+      startStep: state.tapeStep,
+      bpm: state.bpm,
+    });
+  },
 
-  stopTransport: () =>
+  stopTransport: () => {
+    const prev = get();
+    const nextTapeStep = !prev.isPlaying && !prev.isDemoGroove ? 0 : prev.tapeStep;
     set((state) => {
       if (!state.isPlaying && !state.isDemoGroove) {
         return {
@@ -384,12 +520,21 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         demoActiveNote: null,
         loopActiveNotes: {},
       };
-    }),
+    });
+    emitLocalAction({
+      type: "TRANSPORT_SYNC",
+      isPlaying: false,
+      startStep: nextTapeStep,
+      bpm: prev.bpm,
+    });
+  },
 
-  togglePlay: () =>
+  togglePlay: () => {
+    const prev = get();
+    const nextPlaying = !prev.isPlaying;
     set((state) => {
-      const nextPlaying = !state.isPlaying;
-      if (!nextPlaying) {
+      const next = !state.isPlaying;
+      if (!next) {
         return {
           isPlaying: false,
           isDemoGroove: false,
@@ -401,14 +546,22 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         isPlaying: true,
         isDemoGroove: true,
       };
-    }),
+    });
+    emitLocalAction({
+      type: "TRANSPORT_SYNC",
+      isPlaying: nextPlaying,
+      startStep: get().tapeStep,
+      bpm: prev.bpm,
+    });
+  },
 
   toggleRecord: () =>
     set((state) => ({
       isRecording: !state.isRecording,
     })),
 
-  toggleDemoGroove: () =>
+  toggleDemoGroove: () => {
+    const wasPlaying = get().isPlaying;
     set((state) => {
       const nextDemo = !state.isDemoGroove;
       if (nextDemo) {
@@ -429,9 +582,19 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         demoActiveNote: null,
         loopActiveNotes: {},
       };
-    }),
+    });
+    const after = get();
+    if (!wasPlaying && after.isPlaying) {
+      emitLocalAction({
+        type: "TRANSPORT_SYNC",
+        isPlaying: true,
+        startStep: after.tapeStep,
+        bpm: after.bpm,
+      });
+    }
+  },
 
-  scrubTape: (barDelta) =>
+  scrubTape: (barDelta) => {
     set((state) => {
       const nextTapeStep =
         (((state.tapeStep + barDelta * SEQUENCER_STEPS) % TAPE_TOTAL_STEPS) +
@@ -446,7 +609,16 @@ export const useSynthStore = create<SynthState>((set, get) => ({
           version: state.tapeScrubImpulse.version + 1,
         },
       };
-    }),
+    });
+    const after = get();
+    emitLocalAction({
+      type: "TRANSPORT_SYNC",
+      isPlaying: after.isPlaying,
+      startStep: after.tapeStep,
+      bpm: after.bpm,
+      scrubDir: barDelta,
+    });
+  },
 
   setSelectedLane: (lane) =>
     set((state) => ({
@@ -458,7 +630,12 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       ),
     })),
 
-  toggleLaneStep: (index) =>
+  toggleLaneStep: (index) => {
+    if (index < 0 || index >= SEQUENCER_STEPS) return;
+    const lane = get().selectedLane;
+    let updatedDrumCell: DrumStepCell | undefined;
+    let updatedSynthCell: SynthStepCell | undefined;
+
     set((state) => {
       if (index < 0 || index >= SEQUENCER_STEPS) return state;
 
@@ -475,21 +652,22 @@ export const useSynthStore = create<SynthState>((set, get) => ({
           .filter((n) => Number.isFinite(n))
           .sort((a, b) => a - b);
 
+        let nextCell: SynthStepCell;
         if (heldNotes.length > 0) {
-          nextSynth[index] = {
+          nextCell = {
             active: true,
             notes: heldNotes,
             velocity: 0.82,
             gateSteps: currentCell.gateSteps > 0 ? currentCell.gateSteps : 1.5,
           };
         } else if (currentCell.active) {
-          nextSynth[index] = {
+          nextCell = {
             ...currentCell,
             active: false,
           };
         } else {
           const fallbackNote = state.lastNote ?? octaveToBaseMidi(state.octave);
-          nextSynth[index] = {
+          nextCell = {
             active: true,
             notes:
               currentCell.notes.length > 0
@@ -499,6 +677,8 @@ export const useSynthStore = create<SynthState>((set, get) => ({
             gateSteps: currentCell.gateSteps > 0 ? currentCell.gateSteps : 1.4,
           };
         }
+        nextSynth[index] = nextCell;
+        updatedSynthCell = nextCell;
 
         return {
           synthSteps: nextSynth,
@@ -516,11 +696,13 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       const cell = laneRow[index];
       if (!cell) return state;
 
-      laneRow[index] = {
+      const nextDrumCell: DrumStepCell = {
         active: !cell.active,
         velocity: cell.velocity > 0 ? cell.velocity : 0.85,
         accent: cell.accent,
       };
+      laneRow[index] = nextDrumCell;
+      updatedDrumCell = nextDrumCell;
 
       return {
         drumLanes: nextDrums,
@@ -531,13 +713,25 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         ),
         undoStack: nextUndo,
       };
-    }),
+    });
+
+    if (updatedDrumCell || updatedSynthCell) {
+      emitLocalAction({
+        type: "STEP_TOGGLE",
+        lane,
+        stepIndex: index,
+        ...(updatedDrumCell ? { drumCell: updatedDrumCell } : {}),
+        ...(updatedSynthCell ? { synthCell: updatedSynthCell } : {}),
+      });
+    }
+  },
 
   toggleSequencerStep: (index) => {
     get().toggleLaneStep(index);
   },
 
-  clearActiveLane: () =>
+  clearActiveLane: () => {
+    const lane = get().selectedLane;
     set((state) => {
       const snapshot = createSnapshotFromState(state);
       const nextUndo = appendUndoSnapshot(state.undoStack, snapshot);
@@ -574,9 +768,11 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         activeGrooveId: null,
         undoStack: nextUndo,
       };
-    }),
+    });
+    emitLocalAction({ type: "PATTERN_CLEAR", scope: "lane", lane });
+  },
 
-  clearAllPatterns: () =>
+  clearAllPatterns: () => {
     set((state) => {
       const snapshot = createSnapshotFromState(state);
       const nextUndo = appendUndoSnapshot(state.undoStack, snapshot);
@@ -593,9 +789,11 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         activeGrooveId: null,
         undoStack: nextUndo,
       };
-    }),
+    });
+    emitLocalAction({ type: "PATTERN_CLEAR", scope: "all" });
+  },
 
-  loadFactoryGroove: (id) =>
+  loadFactoryGroove: (id) => {
     set((state) => {
       const groove = getFactoryGroove(id);
       const snapshot = createSnapshotFromState(state);
@@ -618,7 +816,9 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         ),
         undoStack: nextUndo,
       };
-    }),
+    });
+    emitLocalAction({ type: "GROOVE_LOAD", grooveId: id });
+  },
 
   cycleFactoryGroove: (delta = 1) => {
     const state = get();
@@ -695,45 +895,63 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       };
     }),
 
-  setBpm: (bpm) =>
-    set({
-      bpm: Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(bpm * 10) / 10)),
-    }),
+  setBpm: (bpm) => {
+    const clamped = Math.min(MAX_BPM, Math.max(MIN_BPM, Math.round(bpm * 10) / 10));
+    set({ bpm: clamped });
+    emitLocalAction({ type: "PARAM_UPDATE", bpm: clamped });
+  },
 
-  setSwing: (swing) =>
-    set({
-      swing: Math.min(MAX_SWING, Math.max(MIN_SWING, Math.round(swing))),
-    }),
+  setSwing: (swing) => {
+    const clamped = Math.min(MAX_SWING, Math.max(MIN_SWING, Math.round(swing)));
+    set({ swing: clamped });
+    emitLocalAction({ type: "PARAM_UPDATE", swing: clamped });
+  },
 
-  setPatternLength: (length) =>
-    set((state) => {
-      const clamped = Math.min(
-        MAX_PATTERN_LENGTH,
-        Math.max(MIN_PATTERN_LENGTH, Math.round(length))
-      );
-      return {
-        patternLength: clamped,
-        currentStep: state.currentStep % clamped,
-      };
-    }),
+  setPatternLength: (length) => {
+    const clamped = Math.min(
+      MAX_PATTERN_LENGTH,
+      Math.max(MIN_PATTERN_LENGTH, Math.round(length))
+    );
+    set((state) => ({
+      patternLength: clamped,
+      currentStep: state.currentStep % clamped,
+    }));
+    emitLocalAction({ type: "PARAM_UPDATE", patternLength: clamped });
+  },
 
   setActiveTapeTrack: (trackId) => set({ activeTapeTrack: trackId }),
 
-  toggleTapeTrackMute: (trackId) =>
+  toggleTapeTrackMute: (trackId) => {
     set((state) => {
       const nextTracks = cloneTapeTracks(state.tapeTracks);
       nextTracks[trackId].muted = !nextTracks[trackId].muted;
       return { tapeTracks: nextTracks };
-    }),
+    });
+    const nextVal = get().tapeTracks[trackId].muted;
+    emitLocalAction({
+      type: "TAPE_TRACK_UPDATE",
+      action: "mute",
+      trackId,
+      value: nextVal,
+    });
+  },
 
-  toggleTapeTrackSolo: (trackId) =>
+  toggleTapeTrackSolo: (trackId) => {
     set((state) => {
       const nextTracks = cloneTapeTracks(state.tapeTracks);
       nextTracks[trackId].solo = !nextTracks[trackId].solo;
       return { tapeTracks: nextTracks };
-    }),
+    });
+    const nextVal = get().tapeTracks[trackId].solo;
+    emitLocalAction({
+      type: "TAPE_TRACK_UPDATE",
+      action: "solo",
+      trackId,
+      value: nextVal,
+    });
+  },
 
-  clearTapeTrack: (trackId) =>
+  clearTapeTrack: (trackId) => {
     set((state) => {
       const snapshot = createSnapshotFromState(state);
       const nextUndo = appendUndoSnapshot(state.undoStack, snapshot);
@@ -743,12 +961,23 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         tapeTracks: nextTracks,
         undoStack: nextUndo,
       };
-    }),
+    });
+    emitLocalAction({
+      type: "TAPE_TRACK_UPDATE",
+      action: "clear",
+      trackId,
+    });
+  },
 
-  toggleTapeQuantize: () =>
-    set((state) => ({ tapeQuantize: !state.tapeQuantize })),
+  toggleTapeQuantize: () => {
+    set((state) => ({ tapeQuantize: !state.tapeQuantize }));
+    emitLocalAction({
+      type: "PARAM_UPDATE",
+      tapeQuantize: get().tapeQuantize,
+    });
+  },
 
-  commitTapeNoteEvent: (trackId, event, captureUndo = true) =>
+  commitTapeNoteEvent: (trackId, event, captureUndo = true) => {
     set((state) => {
       const nextUndo = captureUndo
         ? appendUndoSnapshot(state.undoStack, createSnapshotFromState(state))
@@ -759,7 +988,9 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         tapeTracks: nextTracks,
         undoStack: nextUndo,
       };
-    }),
+    });
+    emitLocalAction({ type: "TAPE_EVENT_ADD", trackId, event });
+  },
 
   pushUndoSnapshot: () =>
     set((state) => ({
@@ -769,7 +1000,7 @@ export const useSynthStore = create<SynthState>((set, get) => ({
       ),
     })),
 
-  undo: () =>
+  undo: () => {
     set((state) => {
       if (state.undoStack.length === 0) return state;
       const nextStack = state.undoStack.slice(0, -1);
@@ -795,7 +1026,9 @@ export const useSynthStore = create<SynthState>((set, get) => ({
         ),
         undoStack: nextStack,
       };
-    }),
+    });
+    emitLocalAction({ type: "TAPE_TRACK_UPDATE", action: "undo" });
+  },
 
   setOledMode: (mode) => set({ oledMode: mode }),
 
@@ -814,17 +1047,290 @@ export const useSynthStore = create<SynthState>((set, get) => ({
 
   setAudioStatus: (audioStatus) => set({ audioStatus }),
 
-  setPatchIndex: (patchIndex) => set({ patchIndex }),
+  setPatchIndex: (patchIndex) => {
+    set({ patchIndex });
+    emitLocalAction({ type: "PARAM_UPDATE", patchIndex });
+  },
 
-  cyclePatch: (delta) =>
+  cyclePatch: (delta) => {
     set((state) => {
       const count = SYNTH_PATCHES.length;
       const next = (((state.patchIndex + delta) % count) + count) % count;
       return { patchIndex: next as SynthPatchId };
-    }),
+    });
+    emitLocalAction({ type: "PARAM_UPDATE", patchIndex: get().patchIndex });
+  },
 
   toggleFoleyMuted: () =>
     set((state) => ({ foleyMuted: !state.foleyMuted })),
 
   setMidiDeviceCount: (midiDeviceCount) => set({ midiDeviceCount }),
+
+  applyRemoteSnapshot: (snapshot) =>
+    set((state) => {
+      const drums = cloneDrumLanes(snapshot.drumLanes);
+      const synth = cloneSynthSteps(snapshot.synthSteps);
+      const tracks = cloneTapeTracks(snapshot.tapeTracks);
+      return {
+        knobs: { ...snapshot.knobs },
+        patchIndex: snapshot.patchIndex,
+        bpm: snapshot.bpm,
+        swing: snapshot.swing,
+        patternLength: snapshot.patternLength,
+        activeGrooveId: snapshot.activeGrooveId,
+        drumLanes: drums,
+        synthSteps: synth,
+        tapeTracks: tracks,
+        tapeQuantize: snapshot.tapeQuantize,
+        isPlaying: snapshot.transport.isPlaying,
+        isDemoGroove: snapshot.transport.isPlaying,
+        tapeStep: snapshot.transport.startStep % TAPE_TOTAL_STEPS,
+        currentStep:
+          (snapshot.transport.startStep % snapshot.patternLength +
+            snapshot.patternLength) %
+          snapshot.patternLength,
+        sequencerSteps: extractLaneBooleanMask(state.selectedLane, drums, synth),
+        undoStack: [],
+      };
+    }),
+
+  applyRemoteKnob: (id, value) =>
+    set((state) => ({
+      knobs: {
+        ...state.knobs,
+        [id]: clamp01(value),
+      },
+      lastTouchedKnob: id,
+      lastKnobChangeAt: Date.now(),
+    })),
+
+  applyRemoteStepToggle: (lane, stepIndex, drumCell, synthCell) =>
+    set((state) => {
+      if (stepIndex < 0 || stepIndex >= SEQUENCER_STEPS) return state;
+      if (lane === "synth") {
+        const nextSynth = cloneSynthSteps(state.synthSteps);
+        const current = nextSynth[stepIndex];
+        if (!current) return state;
+        nextSynth[stepIndex] = synthCell
+          ? {
+              active: synthCell.active,
+              notes: [...synthCell.notes],
+              velocity: synthCell.velocity,
+              gateSteps: synthCell.gateSteps,
+            }
+          : {
+              ...current,
+              active: !current.active,
+            };
+        return {
+          synthSteps: nextSynth,
+          sequencerSteps: extractLaneBooleanMask(
+            state.selectedLane,
+            state.drumLanes,
+            nextSynth
+          ),
+        };
+      }
+
+      const nextDrums = cloneDrumLanes(state.drumLanes);
+      const row = nextDrums[lane];
+      const current = row[stepIndex];
+      if (!current) return state;
+      row[stepIndex] = drumCell
+        ? { ...drumCell }
+        : {
+            active: !current.active,
+            velocity: current.velocity,
+            accent: current.accent,
+          };
+      return {
+        drumLanes: nextDrums,
+        sequencerSteps: extractLaneBooleanMask(
+          state.selectedLane,
+          nextDrums,
+          state.synthSteps
+        ),
+      };
+    }),
+
+  applyRemotePatternClear: (scope, lane) =>
+    set((state) => {
+      if (scope === "all") {
+        const emptyDrums = createEmptyDrumLanes();
+        const emptySynth = createEmptySynthSteps();
+        return {
+          drumLanes: emptyDrums,
+          synthSteps: emptySynth,
+          activeGrooveId: null,
+          sequencerSteps: extractLaneBooleanMask(
+            state.selectedLane,
+            emptyDrums,
+            emptySynth
+          ),
+        };
+      }
+
+      if (lane === "synth") {
+        const emptySynth = createEmptySynthSteps();
+        return {
+          synthSteps: emptySynth,
+          activeGrooveId: null,
+          sequencerSteps: extractLaneBooleanMask(
+            state.selectedLane,
+            state.drumLanes,
+            emptySynth
+          ),
+        };
+      }
+
+      if (lane && DRUM_LANE_ORDER.includes(lane)) {
+        const nextDrums = cloneDrumLanes(state.drumLanes);
+        nextDrums[lane] = nextDrums[lane].map((cell) => ({
+          ...cell,
+          active: false,
+        }));
+        return {
+          drumLanes: nextDrums,
+          activeGrooveId: null,
+          sequencerSteps: extractLaneBooleanMask(
+            state.selectedLane,
+            nextDrums,
+            state.synthSteps
+          ),
+        };
+      }
+
+      return state;
+    }),
+
+  applyRemoteParamUpdate: (params) =>
+    set((state) => {
+      const nextPatternLen =
+        params.patternLength !== undefined
+          ? Math.min(
+              MAX_PATTERN_LENGTH,
+              Math.max(MIN_PATTERN_LENGTH, Math.round(params.patternLength))
+            )
+          : state.patternLength;
+      return {
+        ...(params.bpm !== undefined
+          ? {
+              bpm: Math.min(
+                MAX_BPM,
+                Math.max(MIN_BPM, Math.round(params.bpm * 10) / 10)
+              ),
+            }
+          : {}),
+        ...(params.swing !== undefined
+          ? {
+              swing: Math.min(
+                MAX_SWING,
+                Math.max(MIN_SWING, Math.round(params.swing))
+              ),
+            }
+          : {}),
+        ...(params.patchIndex !== undefined
+          ? { patchIndex: params.patchIndex }
+          : {}),
+        ...(params.patternLength !== undefined
+          ? {
+              patternLength: nextPatternLen,
+              currentStep: state.currentStep % nextPatternLen,
+            }
+          : {}),
+        ...(params.tapeQuantize !== undefined
+          ? { tapeQuantize: params.tapeQuantize }
+          : {}),
+      };
+    }),
+
+  applyRemoteTapeEvent: (trackId, event) =>
+    set((state) => {
+      const nextTracks = cloneTapeTracks(state.tapeTracks);
+      nextTracks[trackId].events.push({ ...event });
+      return { tapeTracks: nextTracks };
+    }),
+
+  applyRemoteTapeTrackUpdate: (action, trackId, value, restoredState) =>
+    set((state) => {
+      if (action === "undo" && restoredState) {
+        const restoredDrums = cloneDrumLanes(restoredState.drumLanes);
+        const restoredSynth = cloneSynthSteps(restoredState.synthSteps);
+        const restoredTracks = cloneTapeTracks(restoredState.tapeTracks);
+        return {
+          drumLanes: restoredDrums,
+          synthSteps: restoredSynth,
+          tapeTracks: restoredTracks,
+          patternLength: restoredState.patternLength,
+          bpm: restoredState.bpm,
+          swing: restoredState.swing,
+          currentStep: state.currentStep % restoredState.patternLength,
+          sequencerSteps: extractLaneBooleanMask(
+            state.selectedLane,
+            restoredDrums,
+            restoredSynth
+          ),
+        };
+      }
+      if (trackId === undefined) return state;
+      const nextTracks = cloneTapeTracks(state.tapeTracks);
+      if (action === "mute" && value !== undefined) {
+        nextTracks[trackId].muted = value;
+      } else if (action === "solo" && value !== undefined) {
+        nextTracks[trackId].solo = value;
+      } else if (action === "clear") {
+        nextTracks[trackId].events = [];
+      }
+      return { tapeTracks: nextTracks };
+    }),
+
+  applyRemoteTransport: (isPlaying, tapeStep, bpm, scrubDir) =>
+    set((state) => {
+      const clampedBpm = Math.min(
+        MAX_BPM,
+        Math.max(MIN_BPM, Math.round(bpm * 10) / 10)
+      );
+      const wrappedTapeStep =
+        ((Math.trunc(tapeStep) % TAPE_TOTAL_STEPS) + TAPE_TOTAL_STEPS) %
+        TAPE_TOTAL_STEPS;
+      const wrappedPatternStep = wrappedTapeStep % state.patternLength;
+      return {
+        isPlaying,
+        isDemoGroove: isPlaying,
+        bpm: clampedBpm,
+        tapeStep: wrappedTapeStep,
+        currentStep: wrappedPatternStep,
+        ...(!isPlaying ? { demoActiveNote: null, loopActiveNotes: {} } : {}),
+        ...(scrubDir !== undefined
+          ? {
+              tapeScrubImpulse: {
+                dir: scrubDir,
+                version: state.tapeScrubImpulse.version + 1,
+              },
+            }
+          : {}),
+      };
+    }),
 }));
+
+export function extractRoomSynthSnapshot(): RoomSynthSnapshot {
+  const s = useSynthStore.getState();
+  return {
+    knobs: { ...s.knobs },
+    patchIndex: s.patchIndex,
+    bpm: s.bpm,
+    swing: s.swing,
+    patternLength: s.patternLength,
+    activeGrooveId: s.activeGrooveId,
+    drumLanes: cloneDrumLanes(s.drumLanes),
+    synthSteps: cloneSynthSteps(s.synthSteps),
+    tapeTracks: cloneTapeTracks(s.tapeTracks),
+    tapeQuantize: s.tapeQuantize,
+    transport: {
+      isPlaying: s.isPlaying,
+      startedAtServerMs: null,
+      startStep: s.tapeStep,
+      bpm: s.bpm,
+    },
+  };
+}

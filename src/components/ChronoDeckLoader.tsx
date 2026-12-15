@@ -20,6 +20,10 @@ const ChronoDeckViewport = dynamic(
   }
 );
 
-export function ChronoDeckLoader() {
-  return <ChronoDeckViewport />;
+interface ChronoDeckLoaderProps {
+  roomCode?: string;
+}
+
+export function ChronoDeckLoader({ roomCode }: ChronoDeckLoaderProps) {
+  return <ChronoDeckViewport roomCode={roomCode} />;
 }

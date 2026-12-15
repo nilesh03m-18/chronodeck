@@ -5,6 +5,7 @@ import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import type { KnobId } from "@/audio/types";
 import { KNOB_META } from "@/store/keyboardMap";
+import { useJamStore } from "@/store/jamStore";
 import { useSynthStore } from "@/store/useSynthStore";
 import {
   createEncoderDialTexture,
@@ -37,6 +38,10 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
   const setDraggingKnob = useSynthStore((s) => s.setDraggingKnob);
 
   const rotorRef = useRef<THREE.Group>(null);
+  const haloMeshRef = useRef<THREE.Mesh>(null);
+  const haloMatRef = useRef<THREE.MeshStandardMaterial>(null);
+  const haloColorRef = useRef<THREE.Color>(new THREE.Color("#FF5500"));
+  const lastHaloHexRef = useRef<string>("");
   const currentAngleRef = useRef<number>(valueToAngle(value));
   const targetAngleRef = useRef<number>(valueToAngle(value));
   const dragStateRef = useRef<{
@@ -151,12 +156,41 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
 
   useFrame((_, delta) => {
     const rotor = rotorRef.current;
-    if (!rotor) return;
-    const dt = Math.min(0.05, delta);
-    const alpha = 1 - Math.exp(-20 * dt);
-    currentAngleRef.current +=
-      (targetAngleRef.current - currentAngleRef.current) * alpha;
-    rotor.rotation.y = currentAngleRef.current;
+    if (rotor) {
+      const dt = Math.min(0.05, delta);
+      const alpha = 1 - Math.exp(-20 * dt);
+      currentAngleRef.current = THREE.MathUtils.lerp(
+        currentAngleRef.current,
+        targetAngleRef.current,
+        alpha
+      );
+      rotor.rotation.y = currentAngleRef.current;
+    }
+
+    const haloMesh = haloMeshRef.current;
+    const haloMat = haloMatRef.current;
+    if (haloMesh && haloMat) {
+      const activity = useJamStore.getState().remoteKnobActivity[id];
+      if (activity) {
+        const elapsed = Date.now() - activity.updatedAt;
+        if (elapsed >= 0 && elapsed < 1500) {
+          const fade = Math.max(0, Math.min(1, 1 - elapsed / 1500));
+          if (activity.colorHex !== lastHaloHexRef.current) {
+            haloColorRef.current.set(activity.colorHex);
+            lastHaloHexRef.current = activity.colorHex;
+          }
+          haloMesh.visible = true;
+          haloMat.color.copy(haloColorRef.current);
+          haloMat.emissive.copy(haloColorRef.current);
+          haloMat.emissiveIntensity = 2.2 * fade;
+          haloMat.opacity = 0.92 * fade;
+          return;
+        }
+      }
+      haloMesh.visible = false;
+      haloMat.opacity = 0;
+      haloMat.emissiveIntensity = 0;
+    }
   });
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -191,6 +225,27 @@ export function RotaryEncoder({ id, position, materials }: RotaryEncoderProps) {
         receiveShadow
       >
         <cylinderGeometry args={[0.132, 0.132, 0.006, 40]} />
+      </mesh>
+
+      {/* Live remote player glowing halo ring inside machined knob well */}
+      <mesh
+        ref={haloMeshRef}
+        position={[0, 0.0046, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        visible={false}
+      >
+        <ringGeometry args={[0.114, 0.129, 40]} />
+        <meshStandardMaterial
+          ref={haloMatRef}
+          color="#FF5500"
+          emissive="#FF5500"
+          emissiveIntensity={0}
+          transparent
+          opacity={0}
+          toneMapped={false}
+          roughness={0.2}
+          depthWrite={false}
+        />
       </mesh>
 
       {/* Perimeter dial tick marks */}

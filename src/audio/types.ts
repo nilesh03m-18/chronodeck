@@ -59,9 +59,20 @@ export interface AudioEngineAdapter {
   getStatus(): AudioStatus;
   noteOn(midi: number, velocity?: number): void;
   noteOff(midi: number): void;
+  remoteNoteOn(playerId: string, midi: number, velocity?: number): void;
+  remoteNoteOff(playerId: string, midi: number): void;
+  releaseAllRemoteNotesForPlayer(playerId: string): void;
+  releaseAllRemoteNotes(): void;
   setParameter(id: KnobId, normalizedValue: number): void;
   setPatch(id: SynthPatchId): void;
   setTransport(playing: boolean, bpm: number): void;
+  syncTransportPhase(params: {
+    isPlaying: boolean;
+    bpm: number;
+    nextTapeStep: number;
+    delaySeconds: number;
+    forceResync?: boolean;
+  }): void;
   setSequencerPattern(
     steps: readonly boolean[],
     demoSynthEnabled: boolean,
@@ -113,6 +124,18 @@ export class NullAudioEngine implements AudioEngineAdapter {
   noteOff(): void {
     return;
   }
+  remoteNoteOn(): void {
+    return;
+  }
+  remoteNoteOff(): void {
+    return;
+  }
+  releaseAllRemoteNotesForPlayer(): void {
+    return;
+  }
+  releaseAllRemoteNotes(): void {
+    return;
+  }
   setParameter(): void {
     return;
   }
@@ -120,6 +143,9 @@ export class NullAudioEngine implements AudioEngineAdapter {
     return;
   }
   setTransport(): void {
+    return;
+  }
+  syncTransportPhase(): void {
     return;
   }
   setSequencerPattern(): void {

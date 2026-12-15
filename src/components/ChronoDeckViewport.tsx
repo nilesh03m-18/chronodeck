@@ -2,6 +2,7 @@
 
 import { Component, type ErrorInfo, type ReactNode } from "react";
 import { AudioBridge } from "@/components/AudioBridge";
+import { JamRoomBridge } from "@/components/JamRoomBridge";
 import { KeyboardController } from "@/components/KeyboardController";
 import { StudioHud } from "@/components/StudioHud";
 import { StudioStage } from "@/scene/StudioStage";
@@ -53,7 +54,11 @@ class WebGLBoundary extends Component<BoundaryProps, BoundaryState> {
   }
 }
 
-export function ChronoDeckViewport() {
+interface ChronoDeckViewportProps {
+  roomCode?: string;
+}
+
+export function ChronoDeckViewport({ roomCode }: ChronoDeckViewportProps) {
   return (
     <WebGLBoundary>
       <main className="relative h-screen w-screen overflow-hidden">
@@ -61,6 +66,7 @@ export function ChronoDeckViewport() {
         <StudioHud />
         <KeyboardController />
         <AudioBridge />
+        {roomCode ? <JamRoomBridge roomCode={roomCode} /> : null}
       </main>
     </WebGLBoundary>
   );

@@ -1,11 +1,25 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ChevronLeft, ChevronRight, Volume2, VolumeX, X } from "lucide-react";
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  LogOut,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+import { useRouter } from "next/navigation";
 import { getPatchDefinition } from "@/audio/dspMath";
 import { getAudioEngine } from "@/audio/engine";
 import { HelpOverlay } from "@/components/HelpOverlay";
+import { JoinRoomModal } from "@/components/JoinRoomModal";
+import { getActiveJamClient } from "@/lib/jamClient";
+import { generateRoomCode } from "@/lib/jamProtocol";
 import { getFactoryGroove } from "@/store/factoryGrooves";
+import { useJamStore } from "@/store/jamStore";
 import {
   LANE_LABELS,
   SEQUENCER_LANE_ORDER,
@@ -53,7 +67,22 @@ export function StudioHud() {
   const fps = useTelemetryStore((s) => s.fps);
   const dpr = useTelemetryStore((s) => s.dpr);
 
-  const [showJamToast, setShowJamToast] = useState(false);
+  const router = useRouter();
+  const roomCode = useJamStore((s) => s.roomCode);
+  const connectionStatus = useJamStore((s) => s.connectionStatus);
+  const errorMessage = useJamStore((s) => s.errorMessage);
+  const players = useJamStore((s) => s.players);
+  const selfPlayerId = useJamStore((s) => s.selfPlayerId);
+  const pingMs = useJamStore((s) => s.pingMs);
+  const hudToast = useJamStore((s) => s.hudToast);
+  const showHudToast = useJamStore((s) => s.showHudToast);
+  const clearHudToast = useJamStore((s) => s.clearHudToast);
+
+  const [showJoinModal, setShowJoinModal] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [editingCallsign, setEditingCallsign] = useState(false);
+  const [callsignDraft, setCallsignDraft] = useState("");
+  const copyTimerRef = useRef<number | null>(null);
 
   const bpmDragRef = useRef<{ startY: number; startVal: number } | null>(null);
   const swingDragRef = useRef<{ startY: number; startVal: number } | null>(
@@ -85,14 +114,14 @@ export function StudioHud() {
   }, [setBpm, setSwing]);
 
   useEffect(() => {
-    if (!showJamToast) return;
+    if (!hudToast) return;
     const timer = window.setTimeout(() => {
-      setShowJamToast(false);
-    }, 4000);
+      clearHudToast();
+    }, 3600);
 
     const handleEscape = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
-        setShowJamToast(false);
+        clearHudToast();
       }
     };
     window.addEventListener("keydown", handleEscape);
@@ -100,7 +129,51 @@ export function StudioHud() {
       window.clearTimeout(timer);
       window.removeEventListener("keydown", handleEscape);
     };
-  }, [showJamToast]);
+  }, [hudToast, clearHudToast]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const copyRoomUrl = (code: string) => {
+    if (typeof window === "undefined") return;
+    const url = `${window.location.origin}/room/${code}`;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(url).catch(() => undefined);
+    }
+    setCopiedLink(true);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedLink(false);
+    }, 1800);
+    showHudToast("LINK COPIED", `/ROOM/${code}`);
+  };
+
+  const handleCreateRoom = () => {
+    const nextCode = generateRoomCode();
+    copyRoomUrl(nextCode);
+    router.push(`/room/${nextCode}`);
+  };
+
+  const handleLeaveRoom = () => {
+    setEditingCallsign(false);
+    router.push("/");
+  };
+
+  const handleSubmitCallsign = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleaned = callsignDraft.trim().toUpperCase().slice(0, 12);
+    if (cleaned) {
+      getActiveJamClient()?.updateCallsign(cleaned);
+    }
+    setEditingCallsign(false);
+  };
 
   const isSilver = finish === "FIELD_SILVER";
   const currentPatch = getPatchDefinition(patchIndex);
@@ -212,24 +285,148 @@ export function StudioHud() {
           </button>
         </div>
 
-        {/* Right: Telemetry Readout + Signal Orange Primary CTA */}
-        <div className="flex items-center justify-end gap-4 justify-self-end">
+        {/* Right: Telemetry Readout + Multiplayer Room Controls / Create CTA */}
+        <div className="flex items-center justify-end gap-3 justify-self-end">
           <div className="hidden items-center gap-3 whitespace-nowrap font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#717882] md:flex">
             <span>{fps} FPS</span>
             <span>DPR {dpr.toFixed(1)}</span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowJamToast(true)}
-            className="cursor-pointer whitespace-nowrap rounded-[4px] bg-[#FF5500] px-3.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#111317] transition-colors hover:bg-[#FF661A] active:translate-y-px"
-          >
-            CREATE JAM ROOM
-          </button>
+
+          {roomCode ? (
+            <div className="flex items-center gap-2 font-mono">
+              {/* Hairline Room Badge + Copy Link */}
+              <button
+                type="button"
+                onClick={() => copyRoomUrl(roomCode)}
+                title={`Copy invite link for Room ${roomCode}`}
+                className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-[4px] border border-white/[0.10] bg-white/[0.04] px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-[#ECEEF2] transition-colors hover:border-white/[0.20] hover:bg-white/[0.08]"
+              >
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    connectionStatus === "connected"
+                      ? "bg-[#10B981] shadow-[0_0_6px_rgba(16,185,129,0.85)]"
+                      : connectionStatus === "full" || connectionStatus === "error"
+                        ? "bg-[#EF4444]"
+                        : "bg-[#F59E0B]"
+                  }`}
+                />
+                <span>ROOM {roomCode}</span>
+                {copiedLink ? (
+                  <Check className="h-3 w-3 text-[#10B981]" />
+                ) : (
+                  <Copy className="h-3 w-3 text-[#8A9099]" />
+                )}
+              </button>
+
+              {/* Player Presence Dots (Click self dot to edit callsign) */}
+              {editingCallsign ? (
+                <form
+                  onSubmit={handleSubmitCallsign}
+                  className="inline-flex items-center gap-1 rounded-[4px] border border-white/[0.14] bg-[#101317] px-1.5 py-0.5"
+                >
+                  <input
+                    type="text"
+                    value={callsignDraft}
+                    onChange={(e) =>
+                      setCallsignDraft(e.target.value.toUpperCase().slice(0, 12))
+                    }
+                    autoFocus
+                    onBlur={() => setEditingCallsign(false)}
+                    onKeyDown={(e) => {
+                      if (e.code === "Escape") {
+                        setEditingCallsign(false);
+                      }
+                    }}
+                    maxLength={12}
+                    aria-label="Edit operator callsign"
+                    className="w-20 bg-transparent font-mono text-[10px] uppercase tracking-[0.12em] text-[#ECEEF2] focus:outline-none"
+                  />
+                </form>
+              ) : (
+                <div
+                  className="inline-flex items-center gap-1.5 rounded-[4px] border border-white/[0.08] bg-white/[0.03] px-2 py-1"
+                  aria-label="Connected players"
+                >
+                  {players.length === 0 ? (
+                    <span className="text-[9px] uppercase tracking-[0.14em] text-[#717882]">
+                      {connectionStatus === "connecting" ? "SYNC" : "WAIT"}
+                    </span>
+                  ) : (
+                    players.map((p) => {
+                      const isSelf = p.id === selfPlayerId;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            if (isSelf) {
+                              setCallsignDraft(p.callsign);
+                              setEditingCallsign(true);
+                            }
+                          }}
+                          title={
+                            isSelf
+                              ? `${p.callsign} (YOU) — click to rename`
+                              : p.callsign
+                          }
+                          aria-label={
+                            isSelf ? `${p.callsign} (you)` : p.callsign
+                          }
+                          className={`group relative flex h-3 w-3 items-center justify-center rounded-full transition-transform ${
+                            isSelf ? "cursor-pointer hover:scale-110" : "cursor-default"
+                          }`}
+                          style={{
+                            backgroundColor: p.colorHex,
+                            boxShadow: isSelf
+                              ? "0 0 0 1.5px rgba(236,238,242,0.8)"
+                              : undefined,
+                          }}
+                        />
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {/* Live Ping Readout */}
+              <span className="hidden whitespace-nowrap font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#717882] sm:inline">
+                {pingMs !== null ? `${pingMs}ms` : "--ms"}
+              </span>
+
+              {/* Subtle Leave Room Button */}
+              <button
+                type="button"
+                onClick={handleLeaveRoom}
+                title="Leave Jam Room and return to solo mode"
+                className="inline-flex cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[10px] uppercase tracking-[0.14em] text-[#8A9099] transition-colors hover:border-white/[0.16] hover:bg-white/[0.07] hover:text-[#ECEEF2]"
+              >
+                <LogOut className="h-3 w-3" />
+                <span className="hidden sm:inline">LEAVE</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowJoinModal(true)}
+                className="cursor-pointer whitespace-nowrap rounded-[4px] border border-white/[0.10] bg-white/[0.04] px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-[0.14em] text-[#B8BEC8] transition-colors hover:border-white/[0.20] hover:bg-white/[0.08] hover:text-[#ECEEF2]"
+              >
+                JOIN
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateRoom}
+                className="cursor-pointer whitespace-nowrap rounded-[4px] bg-[#FF5500] px-3.5 py-1.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[#111317] transition-colors hover:bg-[#FF661A] active:translate-y-px"
+              >
+                CREATE JAM ROOM
+              </button>
+            </div>
+          )}
         </div>
       </header>
 
-      {/* Phase 4 Jam Room Stub Toast */}
-      {showJamToast && (
+      {/* Link Copied / Room Status Toast */}
+      {hudToast && (
         <div
           className="animate-hud-toast pointer-events-auto fixed top-14 right-5 z-20 flex items-start gap-3 rounded-[5px] border border-white/[0.10] bg-[#101317]/92 px-3.5 py-2.5 font-mono backdrop-blur-md"
           role="status"
@@ -238,19 +435,46 @@ export function StudioHud() {
           <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#FF5500]" />
           <div className="space-y-0.5">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              JAM ROOM // PHASE 4
+              {hudToast.title}
             </div>
-            <div className="text-[10px] tracking-[0.06em] text-[#8A9099]">
-              Multiplayer room sync coming in Phase 4.
+            <div className="text-[10px] tracking-[0.10em] text-[#8A9099]">
+              {hudToast.detail}
             </div>
           </div>
           <button
             type="button"
-            onClick={() => setShowJamToast(false)}
+            onClick={clearHudToast}
             aria-label="Dismiss notification"
             className="cursor-pointer p-0.5 text-[#8A9099] transition-colors hover:text-[#ECEEF2]"
           >
             <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Room Full / Critical Connection Recovery Banner */}
+      {roomCode && connectionStatus === "full" && (
+        <div
+          className="pointer-events-auto fixed top-16 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-[6px] border border-[#EF4444]/40 bg-[#101317]/95 px-4 py-2.5 font-mono backdrop-blur-xl"
+          role="alert"
+        >
+          <span className="h-2 w-2 rounded-full bg-[#EF4444]" />
+          <span className="text-[10px] uppercase tracking-[0.14em] text-[#ECEEF2]">
+            {errorMessage ?? `ROOM ${roomCode} FULL (4/4)`}
+          </span>
+          <button
+            type="button"
+            onClick={handleCreateRoom}
+            className="cursor-pointer rounded-[4px] bg-[#FF5500] px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#111317] hover:bg-[#FF661A]"
+          >
+            NEW ROOM
+          </button>
+          <button
+            type="button"
+            onClick={handleLeaveRoom}
+            className="cursor-pointer rounded-[4px] border border-white/[0.12] px-2.5 py-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099] hover:text-[#ECEEF2]"
+          >
+            SOLO
           </button>
         </div>
       )}
@@ -469,6 +693,11 @@ export function StudioHud() {
         open={showShortcuts}
         onClose={() => setShowShortcuts(false)}
       />
+
+      {/* 4. Manual Room Code Join Modal */}
+      {showJoinModal && (
+        <JoinRoomModal onClose={() => setShowJoinModal(false)} />
+      )}
     </div>
   );
 }

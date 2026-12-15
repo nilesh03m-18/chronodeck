@@ -11,6 +11,7 @@ import {
   midiToNoteName,
   octaveToBaseMidi,
 } from "@/store/keyboardMap";
+import { useJamStore } from "@/store/jamStore";
 import { useSynthStore } from "@/store/useSynthStore";
 import {
   createLabelTexture,
@@ -91,6 +92,7 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
   const octave = useSynthStore((s) => s.octave);
   const midi = octaveToBaseMidi(octave) + spec.semitone;
   const isManualPressed = useSynthStore((s) => Boolean(s.pressedNotes[midi]));
+  const remotePress = useJamStore((s) => s.remoteNotesByMidi[midi]);
   const isLoopPressed = useSynthStore(
     (s) => Boolean(s.loopActiveNotes[midi]) || s.demoActiveNote === midi
   );
@@ -140,12 +142,14 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
     const dt = Math.min(0.05, delta);
     const target = isManualPressed
       ? KEY_TRAVEL
-      : isLoopPressed
-        ? KEY_TRAVEL * 0.62
-        : 0;
+      : remotePress
+        ? KEY_TRAVEL * 0.9
+        : isLoopPressed
+          ? KEY_TRAVEL * 0.62
+          : 0;
 
     // Unconditionally stable exponential damping (never diverges at low FPS)
-    const speed = isManualPressed || isLoopPressed ? 32 : 20;
+    const speed = isManualPressed || remotePress || isLoopPressed ? 32 : 20;
     const alpha = 1 - Math.exp(-speed * dt);
     travelRef.current += (target - travelRef.current) * alpha;
 
@@ -206,12 +210,40 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
               depthWrite={false}
             />
           </mesh>
-          <mesh
-            position={[0, SHARP_H * 0.5 + 0.001, -SHARP_R * 0.56]}
-            material={keyLedMaterial}
-          >
-            <cylinderGeometry args={[0.0055, 0.0055, 0.003, 12]} />
-          </mesh>
+          {remotePress && !isManualPressed ? (
+            <>
+              <mesh position={[0, SHARP_H * 0.5 + 0.001, -SHARP_R * 0.56]}>
+                <cylinderGeometry args={[0.0055, 0.0055, 0.003, 12]} />
+                <meshStandardMaterial
+                  color={remotePress.colorHex}
+                  emissive={remotePress.colorHex}
+                  emissiveIntensity={2.35}
+                  toneMapped={false}
+                  roughness={0.15}
+                />
+              </mesh>
+              <mesh
+                position={[0, SHARP_H * 0.5 + 0.0012, 0]}
+                rotation={[-Math.PI / 2, 0, 0]}
+              >
+                <ringGeometry args={[SHARP_R * 0.82, SHARP_R * 0.96, 28]} />
+                <meshStandardMaterial
+                  color={remotePress.colorHex}
+                  emissive={remotePress.colorHex}
+                  emissiveIntensity={1.65}
+                  toneMapped={false}
+                  roughness={0.2}
+                />
+              </mesh>
+            </>
+          ) : (
+            <mesh
+              position={[0, SHARP_H * 0.5 + 0.001, -SHARP_R * 0.56]}
+              material={keyLedMaterial}
+            >
+              <cylinderGeometry args={[0.0055, 0.0055, 0.003, 12]} />
+            </mesh>
+          )}
         </>
       ) : (
         <>
@@ -234,12 +266,37 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
               depthWrite={false}
             />
           </mesh>
-          <mesh
-            position={[0, NATURAL_H * 0.5 + 0.001, -NATURAL_D * 0.36]}
-            material={keyLedMaterial}
-          >
-            <cylinderGeometry args={[0.006, 0.006, 0.003, 12]} />
-          </mesh>
+          {remotePress && !isManualPressed ? (
+            <>
+              <mesh position={[0, NATURAL_H * 0.5 + 0.001, -NATURAL_D * 0.36]}>
+                <cylinderGeometry args={[0.006, 0.006, 0.003, 12]} />
+                <meshStandardMaterial
+                  color={remotePress.colorHex}
+                  emissive={remotePress.colorHex}
+                  emissiveIntensity={2.35}
+                  toneMapped={false}
+                  roughness={0.15}
+                />
+              </mesh>
+              <mesh position={[0, NATURAL_H * 0.5 + 0.0012, -NATURAL_D * 0.45]}>
+                <boxGeometry args={[NATURAL_W - 0.018, 0.0025, 0.009]} />
+                <meshStandardMaterial
+                  color={remotePress.colorHex}
+                  emissive={remotePress.colorHex}
+                  emissiveIntensity={1.65}
+                  toneMapped={false}
+                  roughness={0.2}
+                />
+              </mesh>
+            </>
+          ) : (
+            <mesh
+              position={[0, NATURAL_H * 0.5 + 0.001, -NATURAL_D * 0.36]}
+              material={keyLedMaterial}
+            >
+              <cylinderGeometry args={[0.006, 0.006, 0.003, 12]} />
+            </mesh>
+          )}
         </>
       )}
     </group>

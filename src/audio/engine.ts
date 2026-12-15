@@ -112,6 +112,8 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   private tapeQuantize = true;
 
   private pendingNotes = new Map<number, number>();
+  private remoteHoldersByMidi = new Map<number, Set<string>>();
+  private remoteNotesByPlayer = new Map<string, Set<number>>();
   private activeRecordings = new Map<number, ActiveTapeRecording>();
   private currentTakeId = 1;
   private takeUndoCaptured = false;
@@ -255,6 +257,11 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
         this.pendingNotes.forEach((vel, midi) => {
           synth.port.postMessage({ type: "noteOn", midi, velocity: vel });
         });
+        this.remoteHoldersByMidi.forEach((holders, midi) => {
+          if (holders.size > 0 && !this.pendingNotes.has(midi)) {
+            synth.port.postMessage({ type: "noteOn", midi, velocity: 0.85 });
+          }
+        });
 
         if (this.isPlaying && this.schedulerTimer === null) {
           this.startScheduler();
@@ -297,9 +304,19 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     }
   }
 
+  private isMidiHeldRemotely(midi: number): boolean {
+    const holders = this.remoteHoldersByMidi.get(midi);
+    return holders !== undefined && holders.size > 0;
+  }
+
   public noteOff(midi: number): void {
     this.pendingNotes.delete(midi);
-    if (this.synthNode && this.status === "ready") {
+    if (
+      this.synthNode &&
+      this.status === "ready" &&
+      !this.isMidiHeldRemotely(midi) &&
+      !this.activeGrooveNotes.has(midi)
+    ) {
       this.synthNode.port.postMessage({ type: "noteOff", midi });
     }
 
@@ -307,6 +324,75 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     if (activeRec) {
       this.activeRecordings.delete(midi);
       this.commitRecording(activeRec, this.getCurrentRawTapeStep());
+    }
+  }
+
+  public remoteNoteOn(
+    playerId: string,
+    midi: number,
+    velocity = 0.85
+  ): void {
+    const vel = clamp01(velocity);
+    let holders = this.remoteHoldersByMidi.get(midi);
+    if (!holders) {
+      holders = new Set<string>();
+      this.remoteHoldersByMidi.set(midi, holders);
+    }
+    holders.add(playerId);
+
+    let playerNotes = this.remoteNotesByPlayer.get(playerId);
+    if (!playerNotes) {
+      playerNotes = new Set<number>();
+      this.remoteNotesByPlayer.set(playerId, playerNotes);
+    }
+    playerNotes.add(midi);
+
+    if (this.synthNode && this.status === "ready") {
+      this.synthNode.port.postMessage({ type: "noteOn", midi, velocity: vel });
+    }
+  }
+
+  public remoteNoteOff(playerId: string, midi: number): void {
+    const holders = this.remoteHoldersByMidi.get(midi);
+    if (holders) {
+      holders.delete(playerId);
+      if (holders.size === 0) {
+        this.remoteHoldersByMidi.delete(midi);
+      }
+    }
+
+    const playerNotes = this.remoteNotesByPlayer.get(playerId);
+    if (playerNotes) {
+      playerNotes.delete(midi);
+      if (playerNotes.size === 0) {
+        this.remoteNotesByPlayer.delete(playerId);
+      }
+    }
+
+    if (
+      this.synthNode &&
+      this.status === "ready" &&
+      !this.pendingNotes.has(midi) &&
+      !this.isMidiHeldRemotely(midi) &&
+      !this.activeGrooveNotes.has(midi)
+    ) {
+      this.synthNode.port.postMessage({ type: "noteOff", midi });
+    }
+  }
+
+  public releaseAllRemoteNotesForPlayer(playerId: string): void {
+    const playerNotes = this.remoteNotesByPlayer.get(playerId);
+    if (!playerNotes) return;
+    const notes = Array.from(playerNotes);
+    for (const midi of notes) {
+      this.remoteNoteOff(playerId, midi);
+    }
+  }
+
+  public releaseAllRemoteNotes(): void {
+    const playerIds = Array.from(this.remoteNotesByPlayer.keys());
+    for (const pid of playerIds) {
+      this.releaseAllRemoteNotesForPlayer(pid);
     }
   }
 
@@ -402,6 +488,62 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     }
   }
 
+  public syncTransportPhase(params: {
+    isPlaying: boolean;
+    bpm: number;
+    nextTapeStep: number;
+    delaySeconds: number;
+    forceResync?: boolean;
+  }): void {
+    const clampedBpm = Math.min(MAX_BPM, Math.max(MIN_BPM, params.bpm));
+    if (clampedBpm !== this.bpm) {
+      this.bpm = clampedBpm;
+      this.fxChain?.setBpm(clampedBpm);
+    }
+
+    const wrappedStep = wrapTapeStep(
+      Math.floor(params.nextTapeStep),
+      TAPE_TOTAL_STEPS
+    );
+    const wasPlaying = this.isPlaying;
+    this.isPlaying = params.isPlaying;
+
+    if (!params.isPlaying) {
+      this.flushActiveRecordings();
+      this.stopScheduler();
+      this.seekTapeStep(wrappedStep);
+      return;
+    }
+
+    if (this.status !== "ready" || !this.ctx) {
+      this.schedulerTapeStep = wrappedStep;
+      this.anchorTapeStep = wrappedStep;
+      return;
+    }
+
+    const desiredNextTime =
+      this.ctx.currentTime + Math.max(0.005, params.delaySeconds);
+    const driftSec = Math.abs(this.nextGridStepTime - desiredNextTime);
+
+    if (
+      wasPlaying &&
+      this.schedulerTimer !== null &&
+      !params.forceResync &&
+      driftSec < 0.025 &&
+      this.schedulerTapeStep === wrappedStep
+    ) {
+      return;
+    }
+
+    if (this.schedulerTimer !== null) {
+      this.stopScheduler();
+    }
+
+    this.schedulerTapeStep = wrappedStep;
+    this.anchorTapeStep = wrappedStep;
+    this.startSchedulerAt(desiredNextTime);
+  }
+
   /**
    * Backward-compatible Phase 2 setter mapped onto the Synth lane active flags.
    */
@@ -472,7 +614,11 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
   private startScheduler(): void {
     if (!this.ctx || this.schedulerTimer !== null) return;
-    const startTime = this.ctx.currentTime + 0.02;
+    this.startSchedulerAt(this.ctx.currentTime + 0.02);
+  }
+
+  private startSchedulerAt(startTime: number): void {
+    if (!this.ctx || this.schedulerTimer !== null) return;
     this.nextGridStepTime = startTime;
     this.anchorGridTime = startTime;
     this.anchorTapeStep = this.schedulerTapeStep;
@@ -500,7 +646,7 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
     if (this.synthNode) {
       this.activeGrooveNotes.forEach((midi) => {
-        if (!this.pendingNotes.has(midi)) {
+        if (!this.pendingNotes.has(midi) && !this.isMidiHeldRemotely(midi)) {
           this.synthNode?.port.postMessage({ type: "noteOff", midi });
         }
       });
@@ -568,7 +714,7 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
         const midi = notes[i];
         if (midi === undefined) continue;
         this.activeGrooveNotes.delete(midi);
-        if (!this.pendingNotes.has(midi)) {
+        if (!this.pendingNotes.has(midi) && !this.isMidiHeldRemotely(midi)) {
           this.synthNode.port.postMessage({ type: "noteOff", midi });
         }
       }

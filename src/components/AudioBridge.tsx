@@ -5,7 +5,9 @@ import { quantizeDetentIndex } from "@/audio/dspMath";
 import { getAudioEngine } from "@/audio/engine";
 import { initWebMidi } from "@/audio/midi";
 import type { KnobId } from "@/audio/types";
+import { computeAlignedTransportPhase } from "@/lib/jamClock";
 import { KNOB_ORDER } from "@/store/keyboardMap";
+import { useJamStore } from "@/store/jamStore";
 import { useSynthStore } from "@/store/useSynthStore";
 
 /**
@@ -40,6 +42,33 @@ export function AudioBridge() {
 
     const unsubscribeStatus = engine.onStatusChange((status) => {
       useSynthStore.getState().setAudioStatus(status);
+      if (status === "ready") {
+        const jam = useJamStore.getState();
+        const anchor = jam.transportSyncAnchor;
+        if (
+          jam.roomCode &&
+          anchor &&
+          anchor.isPlaying &&
+          anchor.startedAtServerMs !== null
+        ) {
+          const synth = useSynthStore.getState();
+          const aligned = computeAlignedTransportPhase({
+            startedAtServerMs: anchor.startedAtServerMs,
+            startStep: anchor.startStep,
+            bpm: anchor.bpm,
+            estimatedServerNowMs: Date.now() + jam.serverTimeOffsetMs,
+            patternLength: synth.patternLength,
+          });
+          synth.applyRemoteTransport(true, aligned.currentTapeStep, anchor.bpm);
+          engine.syncTransportPhase({
+            isPlaying: true,
+            bpm: anchor.bpm,
+            nextTapeStep: aligned.nextTapeStep,
+            delaySeconds: aligned.delaySeconds,
+            forceResync: true,
+          });
+        }
+      }
     });
 
     const unsubscribeTapeCommit = engine.onTapeNoteCommitted(
