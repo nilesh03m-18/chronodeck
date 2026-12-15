@@ -23,9 +23,11 @@ import {
   useSynthStore,
 } from "@/store/useSynthStore";
 
+export const DEFAULT_JAM_WS_URL = "ws://localhost:4001";
 const KNOB_THROTTLE_MS = 33; // ~30Hz knob & continuous drag broadcast throttle
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 15000;
+const SERVER_WAKE_HINT_DELAY_MS = 2500;
 
 export interface JamClientOptions {
   roomCode: string;
@@ -34,12 +36,25 @@ export interface JamClientOptions {
   seedFromLocalState?: boolean;
 }
 
-function getDefaultWsUrl(): string {
-  const configured = process.env.NEXT_PUBLIC_JAM_WS_URL;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim();
+/**
+ * Resolve and validate the WebSocket endpoint (supports ws:// in dev and wss:// in production).
+ */
+export function resolveJamWsUrl(configured?: string): string {
+  const candidate = (configured ?? process.env.NEXT_PUBLIC_JAM_WS_URL ?? "").trim();
+  if (!candidate) return DEFAULT_JAM_WS_URL;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") {
+      return DEFAULT_JAM_WS_URL;
+    }
+    return candidate.replace(/\/+$/, "");
+  } catch {
+    return DEFAULT_JAM_WS_URL;
   }
-  return "ws://localhost:4001";
+}
+
+function getDefaultWsUrl(): string {
+  return resolveJamWsUrl();
 }
 
 export class JamClient {
@@ -52,6 +67,7 @@ export class JamClient {
   private destroyed = false;
   private reconnectAttempts = 0;
   private reconnectTimer: number | null = null;
+  private wakeHintTimer: number | null = null;
   private pingTimer: number | null = null;
   private unsubscribeDrag: (() => void) | null = null;
 
@@ -106,13 +122,23 @@ export class JamClient {
 
   private openSocket(): void {
     if (this.destroyed) return;
+    this.clearWakeHintTimer();
+    this.wakeHintTimer = window.setTimeout(() => {
+      this.wakeHintTimer = null;
+      if (!this.destroyed && useJamStore.getState().connectionStatus !== "connected") {
+        useJamStore.getState().setServerWaking(true);
+      }
+    }, SERVER_WAKE_HINT_DELAY_MS);
+
     try {
       const ws = new WebSocket(this.wsUrl);
       this.ws = ws;
 
       ws.addEventListener("open", () => {
         if (this.destroyed || this.ws !== ws) return;
+        this.clearWakeHintTimer();
         this.reconnectAttempts = 0;
+        useJamStore.getState().setReconnectState(0, false);
         const storedCallsign =
           useJamStore.getState().callsign || this.initialCallsign;
         this.send({
@@ -133,6 +159,7 @@ export class JamClient {
       });
 
       ws.addEventListener("close", (event) => {
+        this.clearWakeHintTimer();
         if (this.ws === ws) {
           this.ws = null;
         }
@@ -141,6 +168,7 @@ export class JamClient {
 
         // 4004 = ROOM_FULL (do not spam reconnect)
         if (event.code === 4004 || useJamStore.getState().connectionStatus === "full") {
+          useJamStore.getState().setReconnectState(0, false);
           return;
         }
         this.scheduleReconnect();
@@ -150,7 +178,15 @@ export class JamClient {
         // Close event will follow and drive exponential backoff
       });
     } catch {
+      this.clearWakeHintTimer();
       this.scheduleReconnect();
+    }
+  }
+
+  private clearWakeHintTimer(): void {
+    if (this.wakeHintTimer !== null) {
+      window.clearTimeout(this.wakeHintTimer);
+      this.wakeHintTimer = null;
     }
   }
 
@@ -161,7 +197,9 @@ export class JamClient {
       RECONNECT_MAX_MS,
       RECONNECT_BASE_MS * Math.pow(2, this.reconnectAttempts - 1)
     );
-    useJamStore.getState().setConnectionStatus("reconnecting", null);
+    const jam = useJamStore.getState();
+    jam.setConnectionStatus("reconnecting", null);
+    jam.setReconnectState(this.reconnectAttempts, true);
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.destroyed) {
@@ -725,6 +763,7 @@ export class JamClient {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.clearWakeHintTimer();
     if (this.pendingParamTimer !== null) {
       window.clearTimeout(this.pendingParamTimer);
       this.pendingParamTimer = null;

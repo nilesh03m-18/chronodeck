@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Typecheck & Lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run TypeScript typecheck
+        run: pnpm typecheck
+
+      - name: Run ESLint
+        run: pnpm lint
+
+  test:
+    name: Unit & WS Server Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run Vitest suite
+        run: pnpm test
+
+  build:
+    name: Production Build & Jam Server Smoke
+    runs-on: ubuntu-latest
+    env:
+      NEXT_PUBLIC_SITE_URL: https://chronodeck.vercel.app
+      NEXT_PUBLIC_JAM_WS_URL: wss://chronodeck-jam.onrender.com
+      NEXT_PUBLIC_SITE_LABEL: CHRONODECK.APP
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build Next.js application
+        run: pnpm build
+
+      - name: Smoke-test Jam Server /health
+        run: |
+          pnpm exec tsx -e '
+            import { createJamServer } from "./server/jam-server.ts";
+            const s = await createJamServer({ port: 0, host: "127.0.0.1" });
+            const res = await fetch(`http://127.0.0.1:${s.port}/health`);
+            if (!res.ok) throw new Error(`Health check failed: ${res.status}`);
+            const body = await res.json();
+            if (body.status !== "ok") throw new Error("Unexpected /health payload");
+            console.log("Jam server smoke OK:", body);
+            await s.close();
+          '

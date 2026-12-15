@@ -31,11 +31,101 @@ import {
 
 export const DEFAULT_JAM_PORT = 4001;
 export const DEFAULT_ROOM_IDLE_TTL_MS = 5 * 60 * 1000;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 25_000;
+export const DEFAULT_MAX_PAYLOAD_BYTES = 32 * 1024;
+export const DEFAULT_RATE_LIMIT_PER_SEC = 120;
+export const DEFAULT_RATE_LIMIT_BURST = 180;
+export const DEFAULT_RATE_LIMIT_MAX_VIOLATIONS = 30;
+
+export interface RateLimitOptions {
+  maxPerSecond?: number;
+  burst?: number;
+  maxViolationsBeforeClose?: number;
+}
+
+export interface SocketRateLimiter {
+  allow: (nowMs?: number) => boolean;
+  getViolations: () => number;
+  resetViolations: () => void;
+}
+
+function normalizeOriginCandidate(value: string): string {
+  return value.trim().replace(/\/+$/, "").toLowerCase();
+}
+
+/**
+ * Parse ALLOWED_ORIGINS into a normalized lookup set, or null when unrestricted (local dev).
+ */
+export function parseAllowedOrigins(
+  raw?: string | string[]
+): Set<string> | null {
+  if (!raw) return null;
+  const parts = Array.isArray(raw) ? raw : raw.split(",");
+  const normalized = parts
+    .map(normalizeOriginCandidate)
+    .filter((entry) => entry.length > 0);
+  if (normalized.length === 0) return null;
+  return new Set(normalized);
+}
+
+/**
+ * Validate an incoming WebSocket HTTP Upgrade Origin header against an allowlist.
+ */
+export function isOriginAllowed(
+  origin: string | undefined,
+  allowed: Set<string> | null
+): boolean {
+  if (!allowed || allowed.has("*")) return true;
+  if (!origin) return false;
+  return allowed.has(normalizeOriginCandidate(origin));
+}
+
+/**
+ * Lightweight token-bucket rate limiter protecting against accidental message floods
+ * while comfortably permitting 30Hz knob drags, rapid chords, and sequencer edits.
+ */
+export function createSocketRateLimiter(
+  options: RateLimitOptions = {}
+): SocketRateLimiter {
+  const maxPerSecond = Math.max(1, options.maxPerSecond ?? DEFAULT_RATE_LIMIT_PER_SEC);
+  const burst = Math.max(1, options.burst ?? DEFAULT_RATE_LIMIT_BURST);
+  let tokens = burst;
+  let lastRefillMs: number | null = null;
+  let violations = 0;
+
+  return {
+    allow(nowMs = Date.now()) {
+      if (lastRefillMs === null) {
+        lastRefillMs = nowMs;
+      }
+      const elapsedSec = Math.max(0, (nowMs - lastRefillMs) / 1000);
+      if (elapsedSec > 0) {
+        tokens = Math.min(burst, tokens + elapsedSec * maxPerSecond);
+        lastRefillMs = nowMs;
+      }
+      if (tokens >= 1) {
+        tokens -= 1;
+        violations = 0;
+        return true;
+      }
+      violations += 1;
+      return false;
+    },
+    getViolations: () => violations,
+    resetViolations: () => {
+      violations = 0;
+    },
+  };
+}
 
 export interface JamServerOptions {
   port?: number;
   host?: string;
   roomIdleTtlMs?: number;
+  allowedOrigins?: string | string[];
+  heartbeatIntervalMs?: number;
+  maxPayloadBytes?: number;
+  rateLimit?: RateLimitOptions;
 }
 
 export interface JamServerInstance {
@@ -53,6 +143,8 @@ interface ClientRecord {
   roomCode: string | null;
   player: JamPlayer | null;
   ws: WebSocket;
+  isAlive: boolean;
+  rateLimiter: SocketRateLimiter;
   activeNotes: Map<number, { velocity: number; patchIndex: SynthPatchId }>;
   lastTakeByTrack: Partial<Record<TapeTrackId, number>>;
 }
@@ -150,8 +242,17 @@ export async function createJamServer(
   const port = options.port ?? DEFAULT_JAM_PORT;
   const host = options.host ?? "0.0.0.0";
   const roomIdleTtlMs = options.roomIdleTtlMs ?? DEFAULT_ROOM_IDLE_TTL_MS;
+  const heartbeatIntervalMs =
+    options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+  const maxPayloadBytes =
+    options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
+  const allowedOriginSet = parseAllowedOrigins(options.allowedOrigins);
+  const maxViolationsBeforeClose =
+    options.rateLimit?.maxViolationsBeforeClose ??
+    DEFAULT_RATE_LIMIT_MAX_VIOLATIONS;
 
   const rooms = new Map<string, RoomRecord>();
+  const allClients = new Set<ClientRecord>();
 
   const server = http.createServer((req, res) => {
     const reqUrl = req.url ?? "/";
@@ -184,7 +285,43 @@ export async function createJamServer(
     res.end(JSON.stringify({ error: "Not found" }));
   });
 
-  const wss = new WebSocketServer({ server });
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: maxPayloadBytes,
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    if (!isOriginAllowed(req.headers.origin, allowedOriginSet)) {
+      socket.write(
+        "HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nForbidden origin\n"
+      );
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit("connection", ws, req);
+    });
+  });
+
+  let heartbeatTimer: NodeJS.Timeout | null = null;
+  if (heartbeatIntervalMs > 0) {
+    heartbeatTimer = setInterval(() => {
+      allClients.forEach((client) => {
+        if (!client.isAlive) {
+          client.ws.terminate();
+          return;
+        }
+        client.isAlive = false;
+        try {
+          client.ws.ping();
+        } catch {
+          client.ws.terminate();
+        }
+      });
+    }, heartbeatIntervalMs);
+    heartbeatTimer.unref();
+  }
 
   const scheduleRoomCleanup = (room: RoomRecord): void => {
     if (room.cleanupTimer) {
@@ -233,11 +370,31 @@ export async function createJamServer(
       roomCode: null,
       player: null,
       ws,
+      isAlive: true,
+      rateLimiter: createSocketRateLimiter(options.rateLimit),
       activeNotes: new Map(),
       lastTakeByTrack: {},
     };
+    allClients.add(client);
+
+    ws.on("pong", () => {
+      client.isAlive = true;
+    });
 
     ws.on("message", (rawData) => {
+      client.isAlive = true;
+      if (!client.rateLimiter.allow()) {
+        sendJson(ws, {
+          type: "ERROR",
+          code: "RATE_LIMITED",
+          message: "Message rate limit exceeded.",
+        });
+        if (client.rateLimiter.getViolations() >= maxViolationsBeforeClose) {
+          ws.close(4008, "Rate limit exceeded");
+        }
+        return;
+      }
+
       const text =
         typeof rawData === "string"
           ? rawData
@@ -708,10 +865,12 @@ export async function createJamServer(
     });
 
     ws.on("close", () => {
+      allClients.delete(client);
       handleDisconnect(client);
     });
 
     ws.on("error", () => {
+      allClients.delete(client);
       handleDisconnect(client);
     });
   });
@@ -724,6 +883,8 @@ export async function createJamServer(
   const actualPort =
     typeof addr === "object" && addr !== null ? addr.port : port;
 
+  let closingPromise: Promise<void> | null = null;
+
   return {
     server,
     wss,
@@ -735,28 +896,59 @@ export async function createJamServer(
       const room = rooms.get(normalized);
       return room ? cloneRoomSynthSnapshot(room.state) : null;
     },
-    close: async () => {
-      rooms.forEach((room) => {
-        if (room.cleanupTimer) {
-          clearTimeout(room.cleanupTimer);
-          room.cleanupTimer = null;
+    close: () => {
+      if (closingPromise) return closingPromise;
+      closingPromise = (async () => {
+        if (heartbeatTimer) {
+          clearInterval(heartbeatTimer);
+          heartbeatTimer = null;
         }
-        room.clients.forEach((c) => {
+        rooms.forEach((room) => {
+          if (room.cleanupTimer) {
+            clearTimeout(room.cleanupTimer);
+            room.cleanupTimer = null;
+          }
+          room.clients.clear();
+        });
+        rooms.clear();
+
+        const forceTerminateTimer = setTimeout(() => {
+          allClients.forEach((c) => {
+            try {
+              c.ws.terminate();
+            } catch {
+              // ignore
+            }
+          });
+        }, 250);
+        forceTerminateTimer.unref();
+
+        allClients.forEach((c) => {
           try {
-            c.ws.terminate();
+            if (c.ws.readyState === WebSocket.OPEN) {
+              c.ws.close(1001, "Server shutting down");
+            } else if (c.ws.readyState === WebSocket.CONNECTING) {
+              c.ws.terminate();
+            }
           } catch {
-            // ignore
+            try {
+              c.ws.terminate();
+            } catch {
+              // ignore
+            }
           }
         });
-        room.clients.clear();
-      });
-      rooms.clear();
 
-      await new Promise<void>((resolve) => {
-        wss.close(() => {
-          server.close(() => resolve());
+        await new Promise<void>((resolve) => {
+          wss.close(() => {
+            clearTimeout(forceTerminateTimer);
+            allClients.clear();
+            server.closeAllConnections?.();
+            server.close(() => resolve());
+          });
         });
-      });
+      })();
+      return closingPromise;
     },
   };
 }
@@ -767,17 +959,28 @@ const isMainEntry = Boolean(
 );
 
 if (isMainEntry) {
-  const port = Number(process.env.PORT ?? DEFAULT_JAM_PORT);
-  createJamServer({ port })
+  const rawPort = Number(process.env.PORT ?? DEFAULT_JAM_PORT);
+  const port =
+    Number.isFinite(rawPort) && rawPort > 0 ? rawPort : DEFAULT_JAM_PORT;
+
+  createJamServer({
+    port,
+    host: "0.0.0.0",
+    allowedOrigins: process.env.ALLOWED_ORIGINS,
+  })
     .then((instance) => {
       console.log(
-        `[ChronoDeck Jam Server] ws://localhost:${instance.port} | health: http://localhost:${instance.port}/health`
+        `[ChronoDeck Jam Server] listening on 0.0.0.0:${instance.port} | health: /health`
       );
-      const shutdown = () => {
+      let shuttingDown = false;
+      const shutdown = (signal: string) => {
+        if (shuttingDown) return;
+        shuttingDown = true;
+        console.log(`[ChronoDeck Jam Server] Received ${signal}, shutting down...`);
         void instance.close().then(() => process.exit(0));
       };
-      process.on("SIGINT", shutdown);
-      process.on("SIGTERM", shutdown);
+      process.on("SIGINT", () => shutdown("SIGINT"));
+      process.on("SIGTERM", () => shutdown("SIGTERM"));
     })
     .catch((err) => {
       console.error("[ChronoDeck Jam Server] Failed to start:", err);

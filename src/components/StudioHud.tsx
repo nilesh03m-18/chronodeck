@@ -81,6 +81,8 @@ export function StudioHud() {
   const roomCode = useJamStore((s) => s.roomCode);
   const connectionStatus = useJamStore((s) => s.connectionStatus);
   const errorMessage = useJamStore((s) => s.errorMessage);
+  const reconnectAttempt = useJamStore((s) => s.reconnectAttempt);
+  const isServerWaking = useJamStore((s) => s.isServerWaking);
   const players = useJamStore((s) => s.players);
   const selfPlayerId = useJamStore((s) => s.selfPlayerId);
   const pingMs = useJamStore((s) => s.pingMs);
@@ -391,7 +393,11 @@ export function StudioHud() {
                 >
                   {players.length === 0 ? (
                     <span className="text-[9px] uppercase tracking-[0.14em] text-[#717882]">
-                      {connectionStatus === "connecting" ? "SYNC" : "WAIT"}
+                      {isServerWaking || connectionStatus === "reconnecting"
+                        ? "WAKE"
+                        : connectionStatus === "connecting"
+                          ? "SYNC"
+                          : "WAIT"}
                     </span>
                   ) : (
                     players.map((p) => {
@@ -494,6 +500,23 @@ export function StudioHud() {
           </button>
         </div>
       )}
+
+      {/* Cold-Start Server Wake / Non-Intrusive Reconnect Pill */}
+      {roomCode &&
+        (connectionStatus === "reconnecting" ||
+          (connectionStatus === "connecting" && isServerWaking)) && (
+          <div
+            className="pointer-events-none fixed top-14 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2.5 rounded-[5px] border border-white/[0.10] bg-[#101317]/90 px-3.5 py-1.5 font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#ECEEF2] backdrop-blur-md"
+            role="status"
+            aria-live="polite"
+          >
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#F59E0B]" />
+            <span>WAKING JAM SERVER...</span>
+            {reconnectAttempt > 0 && (
+              <span className="text-[#8A9099]">RETRY {reconnectAttempt}</span>
+            )}
+          </div>
+        )}
 
       {/* Room Full / Critical Connection Recovery Banner */}
       {roomCode && connectionStatus === "full" && (

@@ -56,6 +56,8 @@ export interface JamState {
   roomCode: string | null;
   connectionStatus: JamConnectionStatus;
   errorMessage: string | null;
+  reconnectAttempt: number;
+  isServerWaking: boolean;
   selfPlayerId: string | null;
   callsign: string;
   players: JamPlayer[];
@@ -74,6 +76,8 @@ export interface JamState {
     status: JamConnectionStatus,
     errorMessage?: string | null
   ) => void;
+  setReconnectState: (attempt: number, waking: boolean) => void;
+  setServerWaking: (waking: boolean) => void;
   setPlayers: (players: JamPlayer[], selfPlayerId?: string | null) => void;
   setSelfCallsign: (callsign: string) => void;
   updateClockSync: (pingMs: number, serverTimeOffsetMs: number) => void;
@@ -128,6 +132,8 @@ export const useJamStore = create<JamState>((set) => ({
   roomCode: null,
   connectionStatus: "offline",
   errorMessage: null,
+  reconnectAttempt: 0,
+  isServerWaking: false,
   selfPlayerId: null,
   callsign: "",
   players: [],
@@ -149,7 +155,21 @@ export const useJamStore = create<JamState>((set) => ({
     })),
 
   setConnectionStatus: (connectionStatus, errorMessage = null) =>
-    set({ connectionStatus, errorMessage }),
+    set((state) => ({
+      connectionStatus,
+      errorMessage,
+      ...(connectionStatus === "connected" || connectionStatus === "offline"
+        ? { reconnectAttempt: 0, isServerWaking: false }
+        : {
+            reconnectAttempt: state.reconnectAttempt,
+            isServerWaking: state.isServerWaking,
+          }),
+    })),
+
+  setReconnectState: (reconnectAttempt, isServerWaking) =>
+    set({ reconnectAttempt, isServerWaking }),
+
+  setServerWaking: (isServerWaking) => set({ isServerWaking }),
 
   setPlayers: (players, selfPlayerId) =>
     set((state) => {
@@ -272,6 +292,8 @@ export const useJamStore = create<JamState>((set) => ({
       roomCode: null,
       connectionStatus: "offline",
       errorMessage: null,
+      reconnectAttempt: 0,
+      isServerWaking: false,
       selfPlayerId: null,
       players: [],
       pingMs: null,

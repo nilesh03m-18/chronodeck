@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { WebSocket } from "ws";
-import { createJamServer, type JamServerInstance } from "../jam-server";
+import { WebSocket, type ClientOptions } from "ws";
+import {
+  createJamServer,
+  createSocketRateLimiter,
+  isOriginAllowed,
+  parseAllowedOrigins,
+  type JamServerInstance,
+} from "../jam-server";
 import {
   parseServerMessage,
   PLAYER_PALETTE,
@@ -18,8 +24,11 @@ interface TestClient {
   close: () => Promise<void>;
 }
 
-async function connectTestClient(port: number): Promise<TestClient> {
-  const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+async function connectTestClient(
+  port: number,
+  options?: ClientOptions
+): Promise<TestClient> {
+  const ws = new WebSocket(`ws://127.0.0.1:${port}`, options);
   const messages: ServerJamMessage[] = [];
   const waiters: Array<{
     predicate: (msg: ServerJamMessage) => boolean;
@@ -233,5 +242,123 @@ describe("jam-server integration", () => {
     await c1.close();
     await new Promise((r) => setTimeout(r, 150));
     expect(activeServer.getRoomCount()).toBe(0);
+  });
+
+  it("enforces ALLOWED_ORIGINS on WebSocket upgrade and permits normalized matches", async () => {
+    const allowed = parseAllowedOrigins("https://chronodeck.vercel.app/, http://localhost:3000");
+    expect(isOriginAllowed("https://chronodeck.vercel.app", allowed)).toBe(true);
+    expect(isOriginAllowed("http://localhost:3000/", allowed)).toBe(true);
+    expect(isOriginAllowed("https://evil.example", allowed)).toBe(false);
+    expect(isOriginAllowed(undefined, allowed)).toBe(false);
+    expect(isOriginAllowed(undefined, parseAllowedOrigins(""))).toBe(true);
+
+    activeServer = await createJamServer({
+      port: 0,
+      host: "127.0.0.1",
+      allowedOrigins: "https://chronodeck.vercel.app/",
+    });
+    const port = activeServer.port;
+
+    const allowedClient = await connectTestClient(port, {
+      origin: "https://chronodeck.vercel.app",
+    });
+    openClients.push(allowedClient);
+    allowedClient.send({ type: "JOIN_ROOM", roomCode: "XK42" });
+    const state = await allowedClient.waitFor("ROOM_STATE");
+    expect(state.roomCode).toBe("XK42");
+
+    const rejectedStatus = await new Promise<number>((resolve, reject) => {
+      const badWs = new WebSocket(`ws://127.0.0.1:${port}`, {
+        origin: "https://unauthorized.example",
+      });
+      badWs.once("open", () => {
+        badWs.close();
+        reject(new Error("Disallowed origin unexpectedly connected"));
+      });
+      badWs.once("unexpected-response", (_req, res) => {
+        resolve(res.statusCode ?? 0);
+        res.resume();
+      });
+      badWs.once("error", () => {
+        // expected after non-101 handshake
+      });
+    });
+    expect(rejectedStatus).toBe(403);
+  });
+
+  it("applies per-socket rate limiting on floods while allowing normal bursts", async () => {
+    const limiter = createSocketRateLimiter({ maxPerSecond: 10, burst: 3 });
+    expect(limiter.allow(1000)).toBe(true);
+    expect(limiter.allow(1000)).toBe(true);
+    expect(limiter.allow(1000)).toBe(true);
+    expect(limiter.allow(1000)).toBe(false);
+    expect(limiter.getViolations()).toBe(1);
+    expect(limiter.allow(1500)).toBe(true);
+    expect(limiter.getViolations()).toBe(0);
+
+    activeServer = await createJamServer({
+      port: 0,
+      host: "127.0.0.1",
+      rateLimit: {
+        maxPerSecond: 5,
+        burst: 6,
+        maxViolationsBeforeClose: 3,
+      },
+    });
+    const port = activeServer.port;
+
+    const client = await connectTestClient(port);
+    openClients.push(client);
+    client.send({ type: "JOIN_ROOM", roomCode: "RATE" });
+    await client.waitFor("ROOM_STATE");
+
+    const closedPromise = new Promise<number>((resolve) => {
+      client.ws.once("close", (code) => resolve(code));
+    });
+
+    for (let i = 0; i < 15; i++) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        client.send({ type: "PING", clientSentAt: i });
+      }
+    }
+
+    const rateErr = await client.waitFor("ERROR", (m) => m.code === "RATE_LIMITED");
+    expect(rateErr.code).toBe("RATE_LIMITED");
+    const closeCode = await closedPromise;
+    expect(closeCode).toBe(4008);
+  });
+
+  it("terminates dead sockets via protocol heartbeat and shuts down gracefully with code 1001", async () => {
+    activeServer = await createJamServer({
+      port: 0,
+      host: "127.0.0.1",
+      heartbeatIntervalMs: 50,
+    });
+    const port = activeServer.port;
+
+    const healthy = await connectTestClient(port, { autoPong: true });
+    const silent = await connectTestClient(port, { autoPong: false });
+    openClients.push(healthy, silent);
+
+    healthy.send({ type: "JOIN_ROOM", roomCode: "BEAT" });
+    await healthy.waitFor("ROOM_STATE");
+    silent.send({ type: "JOIN_ROOM", roomCode: "BEAT" });
+    await silent.waitFor("ROOM_STATE");
+
+    silent.send({ type: "NOTE_ON", midi: 67, velocity: 0.8, patchIndex: 0 });
+    await healthy.waitFor("NOTE_ON", (m) => m.midi === 67);
+
+    // Silent client ignores ping frames and should be evicted within ~150ms
+    const leftMsg = await healthy.waitFor("PLAYER_LEFT");
+    expect(leftMsg.releasedNotes).toContain(67);
+
+    // Healthy client receives clean 1001 close frame on server shutdown & close() is idempotent
+    const healthyClose = new Promise<number>((resolve) => {
+      healthy.ws.once("close", (code) => resolve(code));
+    });
+    await activeServer.close();
+    await activeServer.close();
+    activeServer = null;
+    expect(await healthyClose).toBe(1001);
   });
 });

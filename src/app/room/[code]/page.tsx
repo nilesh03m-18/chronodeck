@@ -1,6 +1,50 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import { ChronoDeckLoader } from "@/components/ChronoDeckLoader";
 import { generateRoomCode, normalizeRoomCode } from "@/lib/jamProtocol";
+
+export async function generateMetadata({
+  params,
+}: {
+  params: Promise<{ code: string }>;
+}): Promise<Metadata> {
+  const { code } = await params;
+  const normalized = normalizeRoomCode(code);
+
+  if (!normalized) {
+    return {
+      title: "Invalid Jam Room",
+      description: "Invalid ChronoDeck MK-I multiplayer room code.",
+      robots: {
+        index: false,
+        follow: false,
+      },
+    };
+  }
+
+  const title = `Join Live Jam Room · ${normalized}`;
+  const description = `Join live ChronoDeck MK-I multiplayer synth room ${normalized} with shared transport clock sync, 3D ghost hands, and 4-track tape looping.`;
+
+  return {
+    title,
+    description,
+    openGraph: {
+      type: "website",
+      title: `${title} | ChronoDeck MK-I`,
+      description,
+      url: `/room/${normalized}`,
+    },
+    twitter: {
+      card: "summary_large_image",
+      title: `${title} | ChronoDeck MK-I`,
+      description,
+    },
+    robots: {
+      index: false,
+      follow: false,
+    },
+  };
+}
 
 export default async function JamRoomPage({
   params,

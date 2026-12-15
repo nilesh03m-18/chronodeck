@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: chronodeck-jam-server
+    runtime: docker
+    dockerfilePath: ./Dockerfile.jam
+    healthCheckPath: /health
+    plan: free
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: "4001"
+      - key: ALLOWED_ORIGINS
+        sync: false

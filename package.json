@@ -6,6 +6,7 @@
     "dev": "next dev",
     "dev:jam": "tsx watch server/jam-server.ts",
     "dev:all": "concurrently -k -n NEXT,JAM -c cyan,yellow \"pnpm dev\" \"pnpm dev:jam\"",
+    "start:jam": "tsx server/jam-server.ts",
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
