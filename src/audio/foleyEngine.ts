@@ -162,6 +162,54 @@ export class MechanicalFoleyEngine {
     noise.stop(t + 0.012);
   }
 
+  /**
+   * Dry 85ms magnetic tape scrub / fast reel shuttle sound for REW and FF.
+   */
+  public playTapeScrub(direction: -1 | 1): void {
+    if (this.muted || this.ctx.state !== "running") return;
+    const t = this.ctx.currentTime;
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+
+    const bpf = this.ctx.createBiquadFilter();
+    bpf.type = "bandpass";
+    bpf.frequency.setValueAtTime(direction > 0 ? 1100 : 1900, t);
+    bpf.frequency.exponentialRampToValueAtTime(
+      direction > 0 ? 2800 : 880,
+      t + 0.075
+    );
+    bpf.Q.value = 1.6;
+
+    const noiseAmp = this.ctx.createGain();
+    noiseAmp.gain.setValueAtTime(0.055, t);
+    noiseAmp.gain.exponentialRampToValueAtTime(0.0001, t + 0.08);
+
+    noise.connect(bpf);
+    bpf.connect(noiseAmp);
+    noiseAmp.connect(this.dryOut);
+
+    const motor = this.ctx.createOscillator();
+    motor.type = "triangle";
+    motor.frequency.setValueAtTime(direction > 0 ? 440 : 860, t);
+    motor.frequency.exponentialRampToValueAtTime(
+      direction > 0 ? 920 : 390,
+      t + 0.08
+    );
+
+    const motorAmp = this.ctx.createGain();
+    motorAmp.gain.setValueAtTime(0.032, t);
+    motorAmp.gain.exponentialRampToValueAtTime(0.0001, t + 0.085);
+
+    motor.connect(motorAmp);
+    motorAmp.connect(this.dryOut);
+
+    noise.start(t);
+    noise.stop(t + 0.086);
+    motor.start(t);
+    motor.stop(t + 0.09);
+  }
+
   public dispose(): void {
     this.dryOut.disconnect();
   }

@@ -90,11 +90,15 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
   const finish = useSynthStore((s) => s.finish);
   const octave = useSynthStore((s) => s.octave);
   const midi = octaveToBaseMidi(octave) + spec.semitone;
-  const isPressed = useSynthStore(
-    (s) => Boolean(s.pressedNotes[midi]) || s.demoActiveNote === midi
+  const isManualPressed = useSynthStore((s) => Boolean(s.pressedNotes[midi]));
+  const isLoopPressed = useSynthStore(
+    (s) => Boolean(s.loopActiveNotes[midi]) || s.demoActiveNote === midi
   );
   const pressNote = useSynthStore((s) => s.pressNote);
   const releaseNote = useSynthStore((s) => s.releaseNote);
+  const setInteractingHardware = useSynthStore(
+    (s) => s.setInteractingHardware
+  );
 
   const keyGroupRef = useRef<THREE.Group>(null);
   const travelRef = useRef<number>(0);
@@ -134,10 +138,14 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
     const group = keyGroupRef.current;
     if (!group) return;
     const dt = Math.min(0.05, delta);
-    const target = isPressed ? KEY_TRAVEL : 0;
+    const target = isManualPressed
+      ? KEY_TRAVEL
+      : isLoopPressed
+        ? KEY_TRAVEL * 0.62
+        : 0;
 
     // Unconditionally stable exponential damping (never diverges at low FPS)
-    const speed = isPressed ? 32 : 20;
+    const speed = isManualPressed || isLoopPressed ? 32 : 20;
     const alpha = 1 - Math.exp(-speed * dt);
     travelRef.current += (target - travelRef.current) * alpha;
 
@@ -146,9 +154,16 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
 
   const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
+    setInteractingHardware(true);
     isPointerDownRef.current = true;
     pressNote(midi);
   };
+
+  const keyLedMaterial = isManualPressed
+    ? materials.ledKeyActive
+    : isLoopPressed
+      ? materials.ledKeyLoopPlayback
+      : materials.ledUnlit;
 
   const handlePointerEnter = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
@@ -193,7 +208,7 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
           </mesh>
           <mesh
             position={[0, SHARP_H * 0.5 + 0.001, -SHARP_R * 0.56]}
-            material={isPressed ? materials.ledKeyActive : materials.ledUnlit}
+            material={keyLedMaterial}
           >
             <cylinderGeometry args={[0.0055, 0.0055, 0.003, 12]} />
           </mesh>
@@ -221,7 +236,7 @@ function SingleKey({ spec, materials, isPointerDownRef }: SingleKeyProps) {
           </mesh>
           <mesh
             position={[0, NATURAL_H * 0.5 + 0.001, -NATURAL_D * 0.36]}
-            material={isPressed ? materials.ledKeyActive : materials.ledUnlit}
+            material={keyLedMaterial}
           >
             <cylinderGeometry args={[0.006, 0.006, 0.003, 12]} />
           </mesh>

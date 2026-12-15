@@ -1,24 +1,51 @@
-import {
-  DEMO_DRUM_PATTERN,
-  DRUM_VOICE_ORDER,
-  SYNTH_GROOVE_STEPS,
-} from "@/audio/demoGroove";
 import { AnalogDrumEngine } from "@/audio/drumEngine";
 import {
   clamp01,
-  computeLookaheadSteps,
   cutoffNormToHz,
   stepDurationSeconds,
 } from "@/audio/dspMath";
 import { MechanicalFoleyEngine } from "@/audio/foleyEngine";
 import { MasterFxChain } from "@/audio/fxChain";
+import {
+  computeLookaheadWindow,
+  LOOKAHEAD_SECONDS,
+  SCHEDULER_INTERVAL_MS,
+  type ScheduledStepEvent,
+} from "@/audio/sequencer";
+import {
+  type ActiveTapeRecording,
+  buildRecordedTapeEvent,
+  getTapeEventsForStep,
+  wrapTapeStep,
+} from "@/audio/tapeLooper";
 import type {
   AudioEngineAdapter,
   AudioStatus,
   KnobId,
   SynthPatchId,
   SynthPatchParams,
+  TapeCommitListener,
 } from "@/audio/types";
+import {
+  cloneDrumLanes,
+  cloneSynthSteps,
+  createInitialTapeTracks,
+  getFactoryGroove,
+} from "@/store/factoryGrooves";
+import {
+  DRUM_LANE_ORDER,
+  type DrumLanesState,
+  MAX_BPM,
+  MAX_PATTERN_LENGTH,
+  MAX_SWING,
+  MIN_BPM,
+  MIN_PATTERN_LENGTH,
+  MIN_SWING,
+  type SynthStepCell,
+  type TapeTrackId,
+  type TapeTracksTuple,
+  TAPE_TOTAL_STEPS,
+} from "@/store/sequencerTypes";
 
 interface WindowWithWebkitAudio extends Window {
   webkitAudioContext?: typeof AudioContext;
@@ -28,16 +55,26 @@ interface ScheduledNoteTimeout {
   id: number;
 }
 
-export interface VisualSyncEvent {
+interface VisualRingSlot {
   dueTime: number;
   step: number;
+  tapeStep: number;
   demoNote: number | null;
+  loopNoteCount: number;
+  loopNotes: Int16Array;
+}
+
+export interface VisualSyncFrame {
+  step: number;
+  tapeStep: number;
+  demoNote: number | null;
+  loopNoteCount: number;
+  loopNotes: Int16Array;
 }
 
 const WORKLET_URL = "/worklets/chronodeck-synth.js";
-const SCHEDULER_INTERVAL_MS = 25;
-const LOOKAHEAD_SECONDS = 0.11;
 const RING_BUFFER_SIZE = 64;
+const MAX_SLOT_LOOP_NOTES = 12;
 
 export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   private ctx: AudioContext | null = null;
@@ -49,8 +86,9 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   private status: AudioStatus = "standby";
   private initPromise: Promise<void> | null = null;
   private statusListeners = new Set<(status: AudioStatus) => void>();
+  private tapeCommitListeners = new Set<TapeCommitListener>();
 
-  // Latest desired state (synced immediately once worklet/graph is ready)
+  // Latest desired synth/mixer/sequencer/tape state
   private params: SynthPatchParams = {
     cutoff: 0.62,
     resonance: 0.28,
@@ -60,38 +98,74 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   private patchIndex: SynthPatchId = 0;
   private foleyMuted = false;
   private isPlaying = false;
+  private isRecording = false;
   private bpm = 120;
+  private swing = 10;
+  private patternLength = 16;
   private octave = 4;
   private demoSynthEnabled = false;
-  private sequencerSteps: boolean[] = Array.from({ length: 16 }, (_, i) =>
-    [0, 3, 6, 8, 10, 13].includes(i)
-  );
+
+  private drumLanes: DrumLanesState;
+  private synthSteps: SynthStepCell[];
+  private tapeTracks: TapeTracksTuple = createInitialTapeTracks();
+  private activeTapeTrack: TapeTrackId = 0;
+  private tapeQuantize = true;
+
   private pendingNotes = new Map<number, number>();
+  private activeRecordings = new Map<number, ActiveTapeRecording>();
+  private currentTakeId = 1;
+  private takeUndoCaptured = false;
+  private eventCounter = 0;
 
   // Lookahead step scheduler
   private schedulerTimer: number | null = null;
-  private nextStepTime = 0;
-  private schedulerStep = 0;
+  private nextGridStepTime = 0;
+  private schedulerTapeStep = 0;
+  private anchorGridTime = 0;
+  private anchorTapeStep = 0;
   private activeTimeouts = new Set<ScheduledNoteTimeout>();
   private activeGrooveNotes = new Set<number>();
 
   // Pre-allocated visual sync ring buffer (zero allocations in useFrame)
-  private readonly visualRing: VisualSyncEvent[] = Array.from(
+  private readonly visualRing: VisualRingSlot[] = Array.from(
     { length: RING_BUFFER_SIZE },
-    () => ({ dueTime: 0, step: 0, demoNote: null })
+    () => ({
+      dueTime: 0,
+      step: 0,
+      tapeStep: 0,
+      demoNote: null,
+      loopNoteCount: 0,
+      loopNotes: new Int16Array(MAX_SLOT_LOOP_NOTES),
+    })
   );
   private ringHead = 0;
   private ringTail = 0;
-  private readonly latestSyncOut: { step: number; demoNote: number | null } = {
+  private readonly latestSyncOut: VisualSyncFrame = {
     step: 0,
+    tapeStep: 0,
     demoNote: null,
+    loopNoteCount: 0,
+    loopNotes: new Int16Array(MAX_SLOT_LOOP_NOTES),
   };
+
+  constructor() {
+    const groove = getFactoryGroove("night-drive");
+    this.drumLanes = cloneDrumLanes(groove.drumLanes);
+    this.synthSteps = cloneSynthSteps(groove.synthSteps);
+  }
 
   public onStatusChange(listener: (status: AudioStatus) => void): () => void {
     this.statusListeners.add(listener);
     listener(this.status);
     return () => {
       this.statusListeners.delete(listener);
+    };
+  }
+
+  public onTapeNoteCommitted(listener: TapeCommitListener): () => void {
+    this.tapeCommitListeners.add(listener);
+    return () => {
+      this.tapeCommitListeners.delete(listener);
     };
   }
 
@@ -111,7 +185,6 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
   /**
    * Gesture-safe AudioContext creation + resume + AudioWorklet registration.
-   * Synchronously instantiates/resumes AudioContext inside the calling user gesture.
    */
   public unlock(): Promise<void> {
     if (typeof window === "undefined") {
@@ -141,11 +214,12 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
     this.setStatus("initializing");
 
-    // Synchronously construct and resume within the user gesture stack
     const ctx = new AudioCtxCtor({ latencyHint: "interactive" });
     this.ctx = ctx;
     const resumePromise =
-      ctx.state === "suspended" ? ctx.resume().catch(() => undefined) : Promise.resolve();
+      ctx.state === "suspended"
+        ? ctx.resume().catch(() => undefined)
+        : Promise.resolve();
 
     this.initPromise = (async () => {
       try {
@@ -168,7 +242,6 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
         this.foleyEngine = foley;
         this.synthNode = synth;
 
-        // Apply latest parameter, patch & foley state
         this.applyParameter("cutoff", this.params.cutoff);
         this.applyParameter("resonance", this.params.resonance);
         this.applyParameter("warmth", this.params.warmth);
@@ -179,12 +252,10 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
         this.setStatus("ready");
 
-        // Flush any held first-gesture notes
         this.pendingNotes.forEach((vel, midi) => {
           synth.port.postMessage({ type: "noteOn", midi, velocity: vel });
         });
 
-        // Start lookahead scheduler immediately if PLAY/DEMO was clicked to unlock
         if (this.isPlaying && this.schedulerTimer === null) {
           this.startScheduler();
         }
@@ -198,11 +269,31 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     return this.initPromise;
   }
 
+  private getCurrentRawTapeStep(): number {
+    const ctx = this.ctx;
+    if (!ctx || !this.isPlaying) {
+      return this.schedulerTapeStep;
+    }
+    const stepDur = stepDurationSeconds(this.bpm);
+    const deltaSteps = (ctx.currentTime - this.anchorGridTime) / stepDur;
+    return wrapTapeStep(this.anchorTapeStep + deltaSteps, TAPE_TOTAL_STEPS);
+  }
+
   public noteOn(midi: number, velocity = 0.85): void {
     const vel = clamp01(velocity);
     this.pendingNotes.set(midi, vel);
     if (this.synthNode && this.status === "ready") {
       this.synthNode.port.postMessage({ type: "noteOn", midi, velocity: vel });
+    }
+
+    if (this.isPlaying && this.isRecording) {
+      this.activeRecordings.set(midi, {
+        midi,
+        velocity: vel,
+        patchIndex: this.patchIndex,
+        startRawStep: this.getCurrentRawTapeStep(),
+        takeId: this.currentTakeId,
+      });
     }
   }
 
@@ -211,6 +302,40 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     if (this.synthNode && this.status === "ready") {
       this.synthNode.port.postMessage({ type: "noteOff", midi });
     }
+
+    const activeRec = this.activeRecordings.get(midi);
+    if (activeRec) {
+      this.activeRecordings.delete(midi);
+      this.commitRecording(activeRec, this.getCurrentRawTapeStep());
+    }
+  }
+
+  private commitRecording(
+    rec: ActiveTapeRecording,
+    releaseRawStep: number
+  ): void {
+    this.eventCounter += 1;
+    const eventId = `tape-${rec.takeId}-${this.eventCounter}`;
+    const event = buildRecordedTapeEvent(
+      rec,
+      releaseRawStep,
+      this.tapeQuantize,
+      eventId,
+      TAPE_TOTAL_STEPS
+    );
+    const captureUndo = !this.takeUndoCaptured;
+    this.takeUndoCaptured = true;
+    const trackId = this.activeTapeTrack;
+    this.tapeCommitListeners.forEach((cb) => cb(trackId, event, captureUndo));
+  }
+
+  private flushActiveRecordings(): void {
+    if (this.activeRecordings.size === 0) return;
+    const nowStep = this.getCurrentRawTapeStep();
+    this.activeRecordings.forEach((rec) => {
+      this.commitRecording(rec, nowStep);
+    });
+    this.activeRecordings.clear();
   }
 
   public setParameter(id: KnobId, normalizedValue: number): void {
@@ -256,7 +381,7 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   }
 
   public setTransport(playing: boolean, bpm: number): void {
-    const clampedBpm = Math.min(240, Math.max(40, bpm));
+    const clampedBpm = Math.min(MAX_BPM, Math.max(MIN_BPM, bpm));
     const bpmChanged = clampedBpm !== this.bpm;
     this.bpm = clampedBpm;
 
@@ -272,20 +397,73 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
         this.startScheduler();
       }
     } else if (!playing && wasPlaying) {
+      this.flushActiveRecordings();
       this.stopScheduler();
     }
   }
 
+  /**
+   * Backward-compatible Phase 2 setter mapped onto the Synth lane active flags.
+   */
   public setSequencerPattern(
     steps: readonly boolean[],
     demoSynthEnabled: boolean,
     octave = this.octave
   ): void {
-    for (let i = 0; i < 16; i++) {
-      this.sequencerSteps[i] = Boolean(steps[i]);
-    }
     this.demoSynthEnabled = demoSynthEnabled;
     this.octave = octave;
+    for (let i = 0; i < 16; i++) {
+      const cell = this.synthSteps[i];
+      if (cell) {
+        cell.active = Boolean(steps[i]);
+      }
+    }
+  }
+
+  public setSequencerState(params: {
+    drumLanes: DrumLanesState;
+    synthSteps: readonly SynthStepCell[];
+    swing: number;
+    patternLength: number;
+    demoSynthEnabled: boolean;
+  }): void {
+    this.drumLanes = cloneDrumLanes(params.drumLanes);
+    this.synthSteps = cloneSynthSteps(params.synthSteps);
+    this.swing = Math.min(MAX_SWING, Math.max(MIN_SWING, params.swing));
+    this.patternLength = Math.min(
+      MAX_PATTERN_LENGTH,
+      Math.max(MIN_PATTERN_LENGTH, Math.round(params.patternLength))
+    );
+    this.demoSynthEnabled = params.demoSynthEnabled;
+  }
+
+  public setTapeState(params: {
+    tapeTracks: TapeTracksTuple;
+    activeTapeTrack: TapeTrackId;
+    tapeQuantize: boolean;
+    isRecording: boolean;
+  }): void {
+    const wasRecording = this.isRecording;
+    this.tapeTracks = params.tapeTracks;
+    this.activeTapeTrack = params.activeTapeTrack;
+    this.tapeQuantize = params.tapeQuantize;
+    this.isRecording = params.isRecording;
+
+    if (!wasRecording && params.isRecording) {
+      this.currentTakeId += 1;
+      this.takeUndoCaptured = false;
+    } else if (wasRecording && !params.isRecording) {
+      this.flushActiveRecordings();
+    }
+  }
+
+  public seekTapeStep(tapeStep: number): void {
+    const wrapped = wrapTapeStep(Math.floor(tapeStep), TAPE_TOTAL_STEPS);
+    this.schedulerTapeStep = wrapped;
+    this.anchorTapeStep = wrapped;
+    if (this.ctx) {
+      this.anchorGridTime = this.ctx.currentTime;
+    }
   }
 
   public isSchedulerActive(): boolean {
@@ -294,11 +472,18 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
   private startScheduler(): void {
     if (!this.ctx || this.schedulerTimer !== null) return;
-    this.nextStepTime = this.ctx.currentTime + 0.02;
+    const startTime = this.ctx.currentTime + 0.02;
+    this.nextGridStepTime = startTime;
+    this.anchorGridTime = startTime;
+    this.anchorTapeStep = this.schedulerTapeStep;
     this.ringHead = 0;
     this.ringTail = 0;
 
-    // Schedule first tick immediately so step 0 hits with zero perceived latency
+    if (this.isRecording) {
+      this.currentTakeId += 1;
+      this.takeUndoCaptured = false;
+    }
+
     this.runLookaheadTick();
     this.schedulerTimer = window.setInterval(() => {
       this.runLookaheadTick();
@@ -315,7 +500,9 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
 
     if (this.synthNode) {
       this.activeGrooveNotes.forEach((midi) => {
-        this.synthNode?.port.postMessage({ type: "noteOff", midi });
+        if (!this.pendingNotes.has(midi)) {
+          this.synthNode?.port.postMessage({ type: "noteOff", midi });
+        }
       });
     }
     this.activeGrooveNotes.clear();
@@ -327,78 +514,147 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     const ctx = this.ctx;
     if (!ctx || !this.isPlaying || this.status !== "ready") return;
 
-    const plan = computeLookaheadSteps(
-      this.nextStepTime,
-      ctx.currentTime,
-      LOOKAHEAD_SECONDS,
-      this.bpm
-    );
-    this.nextStepTime = plan.nextStepTime;
+    const plan = computeLookaheadWindow({
+      nextGridStepTime: this.nextGridStepTime,
+      currentTime: ctx.currentTime,
+      lookaheadSeconds: LOOKAHEAD_SECONDS,
+      bpm: this.bpm,
+      swingPercent: this.swing,
+      startTapeStep: this.schedulerTapeStep,
+      patternLength: this.patternLength,
+    });
 
-    for (let i = 0; i < plan.times.length; i++) {
-      const stepTime = plan.times[i];
-      if (stepTime === undefined) continue;
-      this.scheduleStep(this.schedulerStep, stepTime);
-      this.schedulerStep = (this.schedulerStep + 1) % 16;
+    this.nextGridStepTime = plan.nextGridStepTime;
+    this.schedulerTapeStep = plan.nextTapeStep;
+
+    for (let i = 0; i < plan.events.length; i++) {
+      const evt = plan.events[i];
+      if (!evt) continue;
+      this.anchorGridTime = evt.gridTime;
+      this.anchorTapeStep = evt.tapeStep;
+      this.scheduleStep(evt);
     }
   }
 
-  private scheduleStep(stepIndex: number, stepTime: number): void {
+  private scheduleSynthTrigger(
+    notes: readonly number[],
+    velocity: number,
+    onTime: number,
+    durationSec: number
+  ): void {
     const ctx = this.ctx;
-    const drums = this.drumEngine;
-    if (!ctx || !drums) return;
+    if (!ctx || notes.length === 0) return;
 
-    // 1. Sample-accurate 6-track analog drum hits
-    for (const voice of DRUM_VOICE_ORDER) {
-      const vel = DEMO_DRUM_PATTERN[voice][stepIndex] ?? 0;
-      if (vel > 0) {
-        drums.trigger(voice, stepTime, vel);
+    const delayMs = Math.max(0, (onTime - ctx.currentTime) * 1000);
+    const gateMs = Math.max(45, durationSec * 1000);
+
+    this.scheduleWorkletTimeout(delayMs, () => {
+      if (!this.isPlaying || !this.synthNode) return;
+      for (let i = 0; i < notes.length; i++) {
+        const midi = notes[i];
+        if (midi === undefined) continue;
+        this.activeGrooveNotes.add(midi);
+        this.synthNode.port.postMessage({
+          type: "noteOn",
+          midi,
+          velocity,
+        });
+      }
+    });
+
+    this.scheduleWorkletTimeout(delayMs + gateMs, () => {
+      if (!this.synthNode) return;
+      for (let i = 0; i < notes.length; i++) {
+        const midi = notes[i];
+        if (midi === undefined) continue;
+        this.activeGrooveNotes.delete(midi);
+        if (!this.pendingNotes.has(midi)) {
+          this.synthNode.port.postMessage({ type: "noteOff", midi });
+        }
+      }
+    });
+  }
+
+  private scheduleStep(evt: ScheduledStepEvent): void {
+    const drums = this.drumEngine;
+    if (!drums) return;
+
+    const stepDur = stepDurationSeconds(this.bpm);
+
+    // 1. Sample-accurate 6-track analog drum hits with swing
+    for (const voice of DRUM_LANE_ORDER) {
+      const cell = this.drumLanes[voice][evt.patternStep];
+      if (cell && cell.active && cell.velocity > 0) {
+        const boostedVel = cell.accent
+          ? Math.min(1, cell.velocity * 1.12)
+          : cell.velocity;
+        drums.trigger(voice, evt.playTime, boostedVel);
       }
     }
 
-    // 2. Poly-synth chord / arp trigger gated by live 16-step sequencer switches
+    // Track up to 12 triggered notes into pre-allocated visual sync slot
+    const slot = this.visualRing[this.ringHead];
+    let loopCount = 0;
     let demoLeadNote: number | null = null;
-    const stepEnabled = this.sequencerSteps[stepIndex] ?? false;
-    const grooveStep = SYNTH_GROOVE_STEPS[stepIndex] ?? null;
 
-    if (this.demoSynthEnabled && stepEnabled && grooveStep) {
-      const baseMidi = (this.octave + 1) * 12;
-      const stepDur = stepDurationSeconds(this.bpm);
-      const gateSec = Math.max(0.06, grooveStep.gateSteps * stepDur);
-      const delayMs = Math.max(0, (stepTime - ctx.currentTime) * 1000);
-      const notes = grooveStep.offsets.map((offset) => baseMidi + offset);
-      demoLeadNote = notes[notes.length - 1] ?? null;
+    // 2. Polyphonic SYNTH sequencer lane
+    const synthCell = this.synthSteps[evt.patternStep];
+    if (
+      this.demoSynthEnabled &&
+      synthCell &&
+      synthCell.active &&
+      synthCell.notes.length > 0
+    ) {
+      const gateSec = Math.max(0.06, synthCell.gateSteps * stepDur);
+      this.scheduleSynthTrigger(
+        synthCell.notes,
+        synthCell.velocity,
+        evt.playTime,
+        gateSec
+      );
+      demoLeadNote = synthCell.notes[synthCell.notes.length - 1] ?? null;
 
-      this.scheduleWorkletTimeout(delayMs, () => {
-        if (!this.isPlaying || !this.synthNode) return;
-        for (const midi of notes) {
-          this.activeGrooveNotes.add(midi);
-          this.synthNode.port.postMessage({
-            type: "noteOn",
-            midi,
-            velocity: grooveStep.velocity,
-          });
-        }
-      });
-
-      this.scheduleWorkletTimeout(delayMs + gateSec * 1000, () => {
-        if (!this.synthNode) return;
-        for (const midi of notes) {
-          this.activeGrooveNotes.delete(midi);
-          // Only release if user is not physically holding that same key
-          if (!this.pendingNotes.has(midi)) {
-            this.synthNode.port.postMessage({ type: "noteOff", midi });
+      if (slot) {
+        for (
+          let i = 0;
+          i < synthCell.notes.length && loopCount < MAX_SLOT_LOOP_NOTES;
+          i++
+        ) {
+          const midi = synthCell.notes[i];
+          if (midi !== undefined) {
+            slot.loopNotes[loopCount] = midi;
+            loopCount += 1;
           }
         }
-      });
+      }
     }
 
-    // 3. Push step event into pre-allocated ring buffer for 3D OLED/LED sync
-    const slot = this.visualRing[this.ringHead];
+    // 3. 4-Track Quantized Tape Looper playback
+    const tapeEvents = getTapeEventsForStep(this.tapeTracks, evt.tapeStep);
+    for (let i = 0; i < tapeEvents.length; i++) {
+      const item = tapeEvents[i];
+      if (!item) continue;
+      const startTime = evt.playTime + item.offsetSteps * stepDur;
+      const gateSec = Math.max(0.06, item.event.durationSteps * stepDur);
+      this.scheduleSynthTrigger(
+        [item.event.midi],
+        item.event.velocity,
+        startTime,
+        gateSec
+      );
+      if (slot && loopCount < MAX_SLOT_LOOP_NOTES) {
+        slot.loopNotes[loopCount] = item.event.midi;
+        loopCount += 1;
+      }
+    }
+
+    // 4. Push cue into pre-allocated ring buffer for 3D OLED/LED lockstep sync
     if (slot) {
-      slot.dueTime = stepTime;
-      slot.step = stepIndex;
+      slot.dueTime = evt.playTime;
+      slot.step = evt.patternStep;
+      slot.tapeStep = evt.tapeStep;
       slot.demoNote = demoLeadNote;
+      slot.loopNoteCount = loopCount;
       this.ringHead = (this.ringHead + 1) % RING_BUFFER_SIZE;
       if (this.ringHead === this.ringTail) {
         this.ringTail = (this.ringTail + 1) % RING_BUFFER_SIZE;
@@ -418,7 +674,7 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
   /**
    * Drains due step-sync events inside R3F useFrame with zero allocations.
    */
-  public drainVisualSync(): { step: number; demoNote: number | null } | null {
+  public drainVisualSync(): VisualSyncFrame | null {
     const ctx = this.ctx;
     if (!ctx || this.ringHead === this.ringTail) return null;
 
@@ -429,7 +685,12 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
       const evt = this.visualRing[this.ringTail];
       if (!evt || evt.dueTime > now) break;
       this.latestSyncOut.step = evt.step;
+      this.latestSyncOut.tapeStep = evt.tapeStep;
       this.latestSyncOut.demoNote = evt.demoNote;
+      this.latestSyncOut.loopNoteCount = evt.loopNoteCount;
+      for (let i = 0; i < evt.loopNoteCount; i++) {
+        this.latestSyncOut.loopNotes[i] = evt.loopNotes[i] ?? 0;
+      }
       this.ringTail = (this.ringTail + 1) % RING_BUFFER_SIZE;
       updated = true;
     }
@@ -458,12 +719,24 @@ export class ChronoDeckAudioEngine implements AudioEngineAdapter {
     this.foleyEngine?.playSwitchSnap();
   }
 
+  public triggerFoleyTapeScrub(direction: -1 | 1): void {
+    this.foleyEngine?.playTapeScrub(direction);
+  }
+
   public copyTimeDomainData(target: Float32Array<ArrayBuffer>): number {
     if (!this.fxChain || this.status !== "ready") {
       target.fill(0);
       return 0;
     }
     return this.fxChain.copyTimeDomainData(target);
+  }
+
+  public copyFrequencyData(target: Uint8Array<ArrayBuffer>): void {
+    if (!this.fxChain || this.status !== "ready") {
+      target.fill(0);
+      return;
+    }
+    this.fxChain.copyFrequencyData(target);
   }
 
   public dispose(): void {

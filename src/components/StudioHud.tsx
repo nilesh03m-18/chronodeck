@@ -1,10 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Volume2, VolumeX, X } from "lucide-react";
 import { getPatchDefinition } from "@/audio/dspMath";
 import { getAudioEngine } from "@/audio/engine";
 import { HelpOverlay } from "@/components/HelpOverlay";
+import { getFactoryGroove } from "@/store/factoryGrooves";
+import {
+  LANE_LABELS,
+  SEQUENCER_LANE_ORDER,
+} from "@/store/sequencerTypes";
 import { type CameraPreset, useSynthStore } from "@/store/useSynthStore";
 import { useTelemetryStore } from "@/store/useTelemetryStore";
 
@@ -28,10 +33,56 @@ export function StudioHud() {
   const foleyMuted = useSynthStore((s) => s.foleyMuted);
   const toggleFoleyMuted = useSynthStore((s) => s.toggleFoleyMuted);
 
+  const selectedLane = useSynthStore((s) => s.selectedLane);
+  const setSelectedLane = useSynthStore((s) => s.setSelectedLane);
+  const clearActiveLane = useSynthStore((s) => s.clearActiveLane);
+  const activeGrooveId = useSynthStore((s) => s.activeGrooveId);
+  const cycleFactoryGroove = useSynthStore((s) => s.cycleFactoryGroove);
+  const bpm = useSynthStore((s) => s.bpm);
+  const setBpm = useSynthStore((s) => s.setBpm);
+  const swing = useSynthStore((s) => s.swing);
+  const setSwing = useSynthStore((s) => s.setSwing);
+
+  const tapeTracks = useSynthStore((s) => s.tapeTracks);
+  const activeTapeTrack = useSynthStore((s) => s.activeTapeTrack);
+  const setActiveTapeTrack = useSynthStore((s) => s.setActiveTapeTrack);
+  const toggleTapeTrackMute = useSynthStore((s) => s.toggleTapeTrackMute);
+  const tapeQuantize = useSynthStore((s) => s.tapeQuantize);
+  const toggleTapeQuantize = useSynthStore((s) => s.toggleTapeQuantize);
+
   const fps = useTelemetryStore((s) => s.fps);
   const dpr = useTelemetryStore((s) => s.dpr);
 
   const [showJamToast, setShowJamToast] = useState(false);
+
+  const bpmDragRef = useRef<{ startY: number; startVal: number } | null>(null);
+  const swingDragRef = useRef<{ startY: number; startVal: number } | null>(
+    null
+  );
+
+  useEffect(() => {
+    const handlePointerMove = (e: PointerEvent) => {
+      if (bpmDragRef.current) {
+        const dy = bpmDragRef.current.startY - e.clientY;
+        setBpm(bpmDragRef.current.startVal + dy * 0.45);
+      } else if (swingDragRef.current) {
+        const dy = swingDragRef.current.startY - e.clientY;
+        setSwing(swingDragRef.current.startVal + dy * 0.35);
+      }
+    };
+    const handlePointerUp = () => {
+      bpmDragRef.current = null;
+      swingDragRef.current = null;
+    };
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+    };
+  }, [setBpm, setSwing]);
 
   useEffect(() => {
     if (!showJamToast) return;
@@ -53,6 +104,9 @@ export function StudioHud() {
 
   const isSilver = finish === "FIELD_SILVER";
   const currentPatch = getPatchDefinition(patchIndex);
+  const grooveLabel = activeGrooveId
+    ? getFactoryGroove(activeGrooveId).shortLabel
+    : "CUSTOM";
 
   const audioDotClass =
     audioStatus === "ready"
@@ -109,7 +163,9 @@ export function StudioHud() {
           <button
             type="button"
             onClick={toggleFoleyMuted}
-            aria-label={foleyMuted ? "Unmute hardware foley" : "Mute hardware foley"}
+            aria-label={
+              foleyMuted ? "Unmute hardware foley" : "Mute hardware foley"
+            }
             aria-pressed={!foleyMuted}
             className={`hidden cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-[4px] border px-2 py-0.5 font-mono text-[9px] uppercase tracking-[0.14em] transition-colors lg:inline-flex ${
               foleyMuted
@@ -200,9 +256,9 @@ export function StudioHud() {
       )}
 
       {/* 2. Bottom Edge Floating Controls (90%+ Open 3D Stage) */}
-      <footer className="flex items-center justify-between gap-4 px-5 pb-4">
-        {/* Bottom-Left: Recessed Camera Selector + Synth Patch Selector Pills */}
-        <div className="flex items-center gap-2.5">
+      <footer className="flex items-center justify-between gap-3 px-5 pb-4">
+        {/* Bottom-Left: Recessed Camera Selector + Synth Patch Selector */}
+        <div className="flex items-center gap-2">
           <nav
             className="pointer-events-auto inline-flex items-center gap-0.5 rounded-[6px] border border-white/[0.08] bg-[#121519]/80 p-0.5 backdrop-blur-md"
             aria-label="Camera Presets"
@@ -214,7 +270,7 @@ export function StudioHud() {
                   key={opt.id}
                   type="button"
                   onClick={() => setCameraPreset(opt.id)}
-                  className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2.5 py-1 font-mono text-[10px] tabular-nums uppercase tracking-[0.14em] transition-colors ${
+                  className={`cursor-pointer whitespace-nowrap rounded-[4px] px-2 py-1 font-mono text-[10px] tabular-nums uppercase tracking-[0.13em] transition-colors ${
                     active
                       ? "bg-white/[0.10] font-medium text-[#ECEEF2]"
                       : "text-[#8A9099] hover:text-[#ECEEF2]"
@@ -227,7 +283,7 @@ export function StudioHud() {
           </nav>
 
           <div
-            className="pointer-events-auto hidden items-center rounded-[6px] border border-white/[0.08] bg-[#121519]/80 p-0.5 font-mono backdrop-blur-md sm:inline-flex"
+            className="pointer-events-auto hidden items-center rounded-[6px] border border-white/[0.08] bg-[#121519]/80 p-0.5 font-mono backdrop-blur-md xl:inline-flex"
             role="group"
             aria-label="Synth Patch"
           >
@@ -243,7 +299,7 @@ export function StudioHud() {
               type="button"
               onClick={() => cyclePatch(1)}
               aria-label="Cycle synth patch"
-              className="cursor-pointer whitespace-nowrap px-2 py-0.5 text-[10px] tabular-nums uppercase tracking-[0.14em] text-[#ECEEF2] transition-colors hover:text-white"
+              className="cursor-pointer whitespace-nowrap px-1.5 py-0.5 text-[10px] tabular-nums uppercase tracking-[0.12em] text-[#ECEEF2] transition-colors hover:text-white"
             >
               {currentPatch.displayLabel}
             </button>
@@ -258,13 +314,144 @@ export function StudioHud() {
           </div>
         </div>
 
+        {/* Bottom-Center: Whisper-Thin 7-Lane Sequencer + 4-Track Tape + Tempo/Groove Pill */}
+        <div
+          className="pointer-events-auto hidden items-center gap-1.5 rounded-[6px] border border-white/[0.08] bg-[#121519]/80 px-1.5 py-0.5 font-mono text-[9.5px] tabular-nums uppercase tracking-[0.12em] backdrop-blur-md lg:inline-flex"
+          role="region"
+          aria-label="Sequencer and Tape Strip"
+        >
+          {/* 7 Sequencer Lanes */}
+          <div className="inline-flex items-center gap-0.5" role="group" aria-label="Sequencer Lane">
+            {SEQUENCER_LANE_ORDER.map((laneId) => {
+              const meta = LANE_LABELS[laneId];
+              const active = selectedLane === laneId;
+              return (
+                <button
+                  key={laneId}
+                  type="button"
+                  onClick={() => setSelectedLane(laneId)}
+                  className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 py-1 transition-colors ${
+                    active
+                      ? "bg-white/[0.12] font-semibold text-[#ECEEF2]"
+                      : "text-[#8A9099] hover:text-[#ECEEF2]"
+                  }`}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{
+                      backgroundColor: active ? meta.colorHex : "rgba(255,255,255,0.18)",
+                    }}
+                  />
+                  <span>{meta.short}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={clearActiveLane}
+              title="Clear selected sequencer lane"
+              className="cursor-pointer rounded-[4px] px-1.5 py-1 text-[#717882] transition-colors hover:bg-white/[0.06] hover:text-[#ECEEF2]"
+            >
+              CLR
+            </button>
+          </div>
+
+          <span className="h-3.5 w-px bg-white/[0.08]" aria-hidden="true" />
+
+          {/* 4-Track Tape Selector + Quantize */}
+          <div className="inline-flex items-center gap-0.5" role="group" aria-label="Tape Tracks">
+            {tapeTracks.map((trk) => {
+              const isSelected = activeTapeTrack === trk.id;
+              return (
+                <button
+                  key={trk.id}
+                  type="button"
+                  onClick={() => {
+                    if (isSelected) {
+                      toggleTapeTrackMute(trk.id);
+                    } else {
+                      setActiveTapeTrack(trk.id);
+                    }
+                  }}
+                  title={
+                    isSelected
+                      ? `Track ${trk.id + 1}: click again to ${trk.muted ? "unmute" : "mute"}`
+                      : `Select Tape Track ${trk.id + 1}`
+                  }
+                  className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-[4px] px-1.5 py-1 transition-colors ${
+                    isSelected
+                      ? "bg-white/[0.12] font-semibold text-[#ECEEF2]"
+                      : "text-[#8A9099] hover:text-[#ECEEF2]"
+                  } ${trk.muted ? "line-through opacity-45" : ""}`}
+                >
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: trk.colorHex }}
+                  />
+                  <span>T{trk.id + 1}</span>
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={toggleTapeQuantize}
+              aria-pressed={tapeQuantize}
+              title="Toggle 1/16 tape quantize"
+              className={`cursor-pointer rounded-[4px] px-1.5 py-1 transition-colors ${
+                tapeQuantize
+                  ? "text-[#10B981] hover:bg-white/[0.06]"
+                  : "text-[#717882] hover:text-[#ECEEF2]"
+              }`}
+            >
+              Q
+            </button>
+          </div>
+
+          <span className="h-3.5 w-px bg-white/[0.08]" aria-hidden="true" />
+
+          {/* Factory Groove & Drag BPM/Swing */}
+          <div className="inline-flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => cycleFactoryGroove(1)}
+              title="Cycle Factory Groove (Night Drive / Tokyo Tape / Acid Field)"
+              className="cursor-pointer whitespace-nowrap rounded-[4px] px-1.5 py-1 text-[#B8BEC8] transition-colors hover:bg-white/[0.08] hover:text-[#ECEEF2]"
+            >
+              {grooveLabel}
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                bpmDragRef.current = { startY: e.clientY, startVal: bpm };
+              }}
+              onClick={() => {
+                if (bpmDragRef.current === null) return;
+              }}
+              title="Drag vertically to adjust BPM (60-180)"
+              className="cursor-ns-resize whitespace-nowrap rounded-[4px] px-1.5 py-1 text-[#ECEEF2] transition-colors hover:bg-white/[0.08]"
+            >
+              {Math.round(bpm)} BPM
+            </button>
+            <button
+              type="button"
+              onPointerDown={(e) => {
+                swingDragRef.current = { startY: e.clientY, startVal: swing };
+              }}
+              title="Drag vertically to adjust Swing (0-65%)"
+              className="cursor-ns-resize whitespace-nowrap rounded-[4px] px-1.5 py-1 text-[#8A9099] transition-colors hover:bg-white/[0.08] hover:text-[#ECEEF2]"
+            >
+              {swing}%
+            </button>
+          </div>
+        </div>
+
         {/* Bottom-Right: Borderless Low-Opacity Shortcut Hint Strip + ? HELP */}
         <div
-          className={`flex items-center gap-4 font-mono text-[10px] uppercase tracking-[0.14em] transition-colors ${hintTextClass}`}
+          className={`flex items-center gap-3 font-mono text-[10px] uppercase tracking-[0.13em] transition-colors ${hintTextClass}`}
         >
-          <span className="hidden sm:inline">A–K PLAY</span>
-          <span className="hidden sm:inline">Z/X OCTAVE</span>
-          <span className="hidden md:inline">[ / ] PATCH</span>
+          <span className="hidden 2xl:inline">A–K PLAY</span>
+          <span className="hidden sm:inline">TAB OLED</span>
+          <span className="hidden md:inline">R REC</span>
           <button
             type="button"
             onClick={toggleShortcuts}

@@ -1,3 +1,11 @@
+import type {
+  DrumLanesState,
+  SynthStepCell,
+  TapeNoteEvent,
+  TapeTrackId,
+  TapeTracksTuple,
+} from "@/store/sequencerTypes";
+
 export type KnobId = "cutoff" | "resonance" | "warmth" | "space";
 
 export type AudioStatus = "standby" | "initializing" | "ready" | "error";
@@ -39,6 +47,12 @@ export interface SynthPatchDefinition {
   gainTrim: number;
 }
 
+export type TapeCommitListener = (
+  trackId: TapeTrackId,
+  event: TapeNoteEvent,
+  captureUndo: boolean
+) => void;
+
 export interface AudioEngineAdapter {
   initialize(): Promise<void>;
   unlock(): Promise<void>;
@@ -53,12 +67,29 @@ export interface AudioEngineAdapter {
     demoSynthEnabled: boolean,
     octave?: number
   ): void;
+  setSequencerState(params: {
+    drumLanes: DrumLanesState;
+    synthSteps: readonly SynthStepCell[];
+    swing: number;
+    patternLength: number;
+    demoSynthEnabled: boolean;
+  }): void;
+  setTapeState(params: {
+    tapeTracks: TapeTracksTuple;
+    activeTapeTrack: TapeTrackId;
+    tapeQuantize: boolean;
+    isRecording: boolean;
+  }): void;
+  seekTapeStep(tapeStep: number): void;
+  onTapeNoteCommitted(listener: TapeCommitListener): () => void;
   setFoleyMuted(muted: boolean): void;
   triggerFoleyKeyDown(velocity?: number): void;
   triggerFoleyKeyUp(): void;
   triggerFoleyDetent(): void;
   triggerFoleySwitch(): void;
+  triggerFoleyTapeScrub(direction: -1 | 1): void;
   copyTimeDomainData(target: Float32Array<ArrayBuffer>): number;
+  copyFrequencyData(target: Uint8Array<ArrayBuffer>): void;
   isSchedulerActive(): boolean;
   dispose(): void;
 }
@@ -94,6 +125,18 @@ export class NullAudioEngine implements AudioEngineAdapter {
   setSequencerPattern(): void {
     return;
   }
+  setSequencerState(): void {
+    return;
+  }
+  setTapeState(): void {
+    return;
+  }
+  seekTapeStep(): void {
+    return;
+  }
+  onTapeNoteCommitted(): () => void {
+    return () => undefined;
+  }
   setFoleyMuted(): void {
     return;
   }
@@ -109,9 +152,15 @@ export class NullAudioEngine implements AudioEngineAdapter {
   triggerFoleySwitch(): void {
     return;
   }
+  triggerFoleyTapeScrub(): void {
+    return;
+  }
   copyTimeDomainData(target: Float32Array<ArrayBuffer>): number {
     target.fill(0);
     return 0;
+  }
+  copyFrequencyData(target: Uint8Array<ArrayBuffer>): void {
+    target.fill(0);
   }
   isSchedulerActive(): boolean {
     return false;

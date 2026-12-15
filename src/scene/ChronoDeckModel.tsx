@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { RoundedBox } from "@react-three/drei";
-import { useFrame } from "@react-three/fiber";
+import { useFrame, type ThreeEvent } from "@react-three/fiber";
 import * as THREE from "three";
 import { getAudioEngine } from "@/audio/engine";
 import { KNOB_ORDER } from "@/store/keyboardMap";
@@ -14,7 +14,7 @@ import {
   createLabelTexture,
   FINISH_PALETTES,
 } from "@/scene/materials";
-import { OledScreenRenderer } from "@/scene/oledCanvas";
+import { OledScreenRenderer } from "@/scene/oledRenderer";
 import { RotaryEncoder } from "@/scene/RotaryEncoder";
 import { SequencerStrip } from "@/scene/SequencerStrip";
 import { TransportStrip } from "@/scene/TransportStrip";
@@ -71,10 +71,24 @@ export function ChronoDeckModel() {
   const waveBufferRef = useRef<Float32Array<ArrayBuffer>>(
     new Float32Array(512)
   );
+  const fftBufferRef = useRef<Uint8Array<ArrayBuffer>>(new Uint8Array(512));
+  const loopNoteScratchRef = useRef<number[]>([]);
 
   useEffect(() => {
     applyFinishToMaterials(materials, finish);
   }, [finish, materials]);
+
+  useEffect(() => {
+    const clearHardwareLock = () => {
+      useSynthStore.getState().setInteractingHardware(false);
+    };
+    window.addEventListener("pointerup", clearHardwareLock);
+    window.addEventListener("pointercancel", clearHardwareLock);
+    return () => {
+      window.removeEventListener("pointerup", clearHardwareLock);
+      window.removeEventListener("pointercancel", clearHardwareLock);
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -120,44 +134,77 @@ export function ChronoDeckModel() {
     mesh.instanceMatrix.needsUpdate = true;
   }, []);
 
-  // Live 1024x440 OLED CanvasTexture updates without allocating
+  // Live 1024x440 multi-mode OLED CanvasTexture updates without allocating
   useFrame((_, delta) => {
     const engine = getAudioEngine();
     const s = useSynthStore.getState();
 
-    // Sync step LEDs + demo key illumination to the Web Audio lookahead clock
+    // Sync step LEDs + 4-track tape head + loop key highlights to Web Audio lookahead clock
     const audioSync = engine.drainVisualSync();
     if (audioSync) {
-      s.syncStepFromAudio(audioSync.step, audioSync.demoNote);
+      const scratch = loopNoteScratchRef.current;
+      scratch.length = 0;
+      for (let i = 0; i < audioSync.loopNoteCount; i++) {
+        const midi = audioSync.loopNotes[i];
+        if (midi !== undefined) scratch.push(midi);
+      }
+      s.syncStepFromAudio(
+        audioSync.step,
+        audioSync.demoNote,
+        audioSync.tapeStep,
+        scratch
+      );
     }
 
     const audioRms = engine.copyTimeDomainData(waveBufferRef.current);
+    engine.copyFrequencyData(fftBufferRef.current);
     const updated = useSynthStore.getState();
 
     oledRenderer.render(
       {
         finish: updated.finish,
+        oledMode: updated.oledMode,
         knobs: updated.knobs,
         activeKnob: updated.activeKnob,
         lastTouchedKnob: updated.lastTouchedKnob,
+        lastKnobChangeAt: updated.lastKnobChangeAt,
+        nowMs: Date.now(),
         octave: updated.octave,
         pressedNotes: updated.pressedNotes,
+        loopActiveNotes: updated.loopActiveNotes,
         demoActiveNote: updated.demoActiveNote,
         lastNote: updated.lastNote,
         isPlaying: updated.isPlaying,
         isRecording: updated.isRecording,
         isDemoGroove: updated.isDemoGroove,
         bpm: updated.bpm,
+        swing: updated.swing,
+        patternLength: updated.patternLength,
         currentStep: updated.currentStep,
-        sequencerSteps: updated.sequencerSteps,
+        tapeStep: updated.tapeStep,
+        selectedLane: updated.selectedLane,
+        drumLanes: updated.drumLanes,
+        synthSteps: updated.synthSteps,
+        tapeTracks: updated.tapeTracks,
+        activeTapeTrack: updated.activeTapeTrack,
+        tapeQuantize: updated.tapeQuantize,
+        tapeScrubImpulse: updated.tapeScrubImpulse,
         audioStatus: updated.audioStatus,
         patchIndex: updated.patchIndex,
         waveform: waveBufferRef.current,
+        fftData: fftBufferRef.current,
         audioRms,
       },
       delta
     );
   });
+
+  const handleOledPointerDown = (e: ThreeEvent<PointerEvent>) => {
+    e.stopPropagation();
+    const store = useSynthStore.getState();
+    store.setInteractingHardware(true);
+    store.cycleOledMode(1);
+  };
 
   return (
     <group>
@@ -270,8 +317,12 @@ export function ChronoDeckModel() {
           position={[0, 0.004, 0]}
           material={materials.oledGlass}
         />
-        {/* Crisp 1024x440 active OLED display (exact 2.327:1 aspect) */}
-        <mesh position={[0, 0.0078, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        {/* Crisp 1024x440 active OLED display (clickable to cycle TAPE/SCOPE/SEQ/SYNTH) */}
+        <mesh
+          position={[0, 0.0078, 0]}
+          rotation={[-Math.PI / 2, 0, 0]}
+          onPointerDown={handleOledPointerDown}
+        >
           <planeGeometry args={[0.768, 0.33]} />
           <meshBasicMaterial map={oledRenderer.texture} toneMapped={false} />
         </mesh>

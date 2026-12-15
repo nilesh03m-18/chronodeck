@@ -23,6 +23,7 @@ const STEP_Z = 0.025;
 const BUTTON_W = 0.126;
 const BUTTON_H = 0.024;
 const BUTTON_D = 0.092;
+const KEY_TRAVEL = 0.025;
 
 interface StepButtonProps {
   index: number;
@@ -32,10 +33,19 @@ interface StepButtonProps {
 
 function StepButton({ index, x, materials }: StepButtonProps) {
   const finish = useSynthStore((s) => s.finish);
-  const enabled = useSynthStore((s) => s.sequencerSteps[index] ?? false);
+  const enabled = useSynthStore((s) => {
+    if (s.selectedLane === "synth") {
+      return Boolean(s.synthSteps[index]?.active);
+    }
+    return Boolean(s.drumLanes[s.selectedLane][index]?.active);
+  });
+  const inPattern = useSynthStore((s) => index < s.patternLength);
   const isCurrent = useSynthStore((s) => s.currentStep === index);
   const isRunning = useSynthStore((s) => s.isPlaying || s.isDemoGroove);
-  const toggleSequencerStep = useSynthStore((s) => s.toggleSequencerStep);
+  const toggleLaneStep = useSynthStore((s) => s.toggleLaneStep);
+  const setInteractingHardware = useSynthStore(
+    (s) => s.setInteractingHardware
+  );
 
   const buttonRef = useRef<THREE.Group>(null);
   const pressOffsetRef = useRef<number>(0);
@@ -66,24 +76,25 @@ function StepButton({ index, x, materials }: StepButtonProps) {
     group.position.y = DECK_Y + 0.015 - pressOffsetRef.current;
   });
 
-  const handleClick = (e: ThreeEvent<MouseEvent>) => {
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
-    pressOffsetRef.current = 0.018;
-    toggleSequencerStep(index);
+    setInteractingHardware(true);
+    pressOffsetRef.current = KEY_TRAVEL;
+    toggleLaneStep(index);
   };
 
   let ledMat = materials.ledUnlit;
   if (isCurrent && isRunning) {
-    ledMat = materials.ledOrangeBright;
-  } else if (enabled) {
-    ledMat = materials.ledOrangeDim;
+    ledMat = materials.ledPlayheadGreen;
+  } else if (enabled && inPattern) {
+    ledMat = materials.ledAmberActive;
   }
 
   return (
     <group
       ref={buttonRef}
       position={[x, DECK_Y + 0.015, STEP_Z]}
-      onClick={handleClick}
+      onPointerDown={handlePointerDown}
     >
       <RoundedBox
         args={[BUTTON_W, BUTTON_H, BUTTON_D]}

@@ -21,8 +21,8 @@ export const CAMERA_PRESETS: Readonly<Record<CameraPreset, CameraPose>> = {
     target: [0.0, 0.12, 0.1],
   },
   oled: {
-    position: [-0.08, 1.05, 0.72],
-    target: [-0.14, 0.27, -0.28],
+    position: [-0.47, 0.94, 0.44],
+    target: [-0.49, 0.27, -0.295],
   },
 };
 
@@ -36,6 +36,7 @@ export function CameraRig() {
   const cameraPreset = useSynthStore((s) => s.cameraPreset);
   const cameraRequestVersion = useSynthStore((s) => s.cameraRequestVersion);
   const isDraggingKnob = useSynthStore((s) => s.isDraggingKnob);
+  const isInteractingHardware = useSynthStore((s) => s.isInteractingHardware);
 
   const cancelTweens = () => {
     tweenRef.current?.kill();
@@ -92,7 +93,7 @@ export function CameraRig() {
     <OrbitControls
       ref={controlsRef}
       makeDefault
-      enabled={!isDraggingKnob}
+      enabled={!isDraggingKnob && !isInteractingHardware}
       enableDamping
       dampingFactor={0.075}
       enablePan={false}

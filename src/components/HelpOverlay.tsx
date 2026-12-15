@@ -179,26 +179,26 @@ export function HelpOverlay({ open, onClose }: HelpOverlayProps) {
         <div className="mt-4 grid grid-cols-1 gap-px overflow-hidden rounded-[5px] border border-white/[0.08] bg-white/[0.08] sm:grid-cols-2">
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              ROTARY ENCODERS
+              TRANSPORT &amp; LOOPER
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              DRAG VERTICALLY · SCROLL WHEEL · DBL-CLICK RESET
+              SPACE PLAY/STOP · R RECORD ARM · CTRL+Z UNDO
             </div>
           </div>
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              OCTAVE &amp; PLAY
+              OLED &amp; ENCODERS
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              Z / X OCTAVE (2–6) · SPACE PLAY/STOP · DEMO PAD
+              TAB / CLICK OLED MODE · DRAG / SCROLL KNOBS
             </div>
           </div>
           <div className="bg-[#101317] p-3">
             <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#ECEEF2]">
-              SYNTH PATCH &amp; MIDI
+              OCTAVE, PATCH &amp; MIDI
             </div>
             <div className="mt-1 text-[10px] uppercase tracking-[0.12em] text-[#8A9099]">
-              [ / ] PATCH SELECT · WEB MIDI IN (CC 74/71/73/91)
+              Z/X OCTAVE · [ / ] PATCH · MIDI CC 74/71/73/91
             </div>
           </div>
           <div className="bg-[#101317] p-3">

@@ -57,6 +57,7 @@ export interface HardwareMaterialBank {
   naturalKey: THREE.MeshStandardMaterial;
   sharpKey: THREE.MeshStandardMaterial;
   transportKey: THREE.MeshStandardMaterial;
+  transportRecCap: THREE.MeshStandardMaterial;
   sequencerKey: THREE.MeshStandardMaterial;
   rubberFoot: THREE.MeshStandardMaterial;
   encoderWell: THREE.MeshStandardMaterial;
@@ -67,9 +68,13 @@ export interface HardwareMaterialBank {
   ledUnlit: THREE.MeshStandardMaterial;
   ledOrangeDim: THREE.MeshStandardMaterial;
   ledOrangeBright: THREE.MeshStandardMaterial;
+  ledAmberActive: THREE.MeshStandardMaterial;
   ledGreenBright: THREE.MeshStandardMaterial;
+  ledPlayheadGreen: THREE.MeshStandardMaterial;
   ledRedBright: THREE.MeshStandardMaterial;
+  ledRecPulse: THREE.MeshStandardMaterial;
   ledKeyActive: THREE.MeshStandardMaterial;
+  ledKeyLoopPlayback: THREE.MeshStandardMaterial;
   radialBrushMap: THREE.CanvasTexture;
   microGrainMap: THREE.CanvasTexture;
   dispose: () => void;
@@ -302,6 +307,12 @@ export function createHardwareMaterialBank(
     roughness: 0.46,
   });
 
+  const transportRecCap = new THREE.MeshStandardMaterial({
+    color: "#FF5500",
+    metalness: 0.08,
+    roughness: 0.42,
+  });
+
   const sequencerKey = new THREE.MeshStandardMaterial({
     color: palette.sequencerKey,
     metalness: isSilver ? 0.05 : 0.08,
@@ -367,12 +378,28 @@ export function createHardwareMaterialBank(
     roughness: 0.15,
   });
 
+  const ledAmberActive = new THREE.MeshStandardMaterial({
+    color: "#FBBF24",
+    emissive: "#F59E0B",
+    emissiveIntensity: 1.55,
+    toneMapped: false,
+    roughness: 0.18,
+  });
+
   const ledGreenBright = new THREE.MeshStandardMaterial({
     color: "#4ADE80",
     emissive: "#22C55E",
     emissiveIntensity: 2.2,
     toneMapped: false,
     roughness: 0.15,
+  });
+
+  const ledPlayheadGreen = new THREE.MeshStandardMaterial({
+    color: "#34D399",
+    emissive: "#10B981",
+    emissiveIntensity: 2.5,
+    toneMapped: false,
+    roughness: 0.14,
   });
 
   const ledRedBright = new THREE.MeshStandardMaterial({
@@ -383,12 +410,28 @@ export function createHardwareMaterialBank(
     roughness: 0.15,
   });
 
+  const ledRecPulse = new THREE.MeshStandardMaterial({
+    color: "#FF6A1A",
+    emissive: "#FF5500",
+    emissiveIntensity: 2.4,
+    toneMapped: false,
+    roughness: 0.14,
+  });
+
   const ledKeyActive = new THREE.MeshStandardMaterial({
     color: "#FF8547",
     emissive: "#FF5500",
     emissiveIntensity: 2.3,
     toneMapped: false,
     roughness: 0.15,
+  });
+
+  const ledKeyLoopPlayback = new THREE.MeshStandardMaterial({
+    color: "#34D399",
+    emissive: "#10B981",
+    emissiveIntensity: 1.45,
+    toneMapped: false,
+    roughness: 0.16,
   });
 
   return {
@@ -398,6 +441,7 @@ export function createHardwareMaterialBank(
     naturalKey,
     sharpKey,
     transportKey,
+    transportRecCap,
     sequencerKey,
     rubberFoot,
     encoderWell,
@@ -408,9 +452,13 @@ export function createHardwareMaterialBank(
     ledUnlit,
     ledOrangeDim,
     ledOrangeBright,
+    ledAmberActive,
     ledGreenBright,
+    ledPlayheadGreen,
     ledRedBright,
+    ledRecPulse,
     ledKeyActive,
+    ledKeyLoopPlayback,
     radialBrushMap,
     microGrainMap,
     dispose: () => {
@@ -420,6 +468,7 @@ export function createHardwareMaterialBank(
       naturalKey.dispose();
       sharpKey.dispose();
       transportKey.dispose();
+      transportRecCap.dispose();
       sequencerKey.dispose();
       rubberFoot.dispose();
       encoderWell.dispose();
@@ -430,9 +479,13 @@ export function createHardwareMaterialBank(
       ledUnlit.dispose();
       ledOrangeDim.dispose();
       ledOrangeBright.dispose();
+      ledAmberActive.dispose();
       ledGreenBright.dispose();
+      ledPlayheadGreen.dispose();
       ledRedBright.dispose();
+      ledRecPulse.dispose();
       ledKeyActive.dispose();
+      ledKeyLoopPlayback.dispose();
       radialBrushMap.dispose();
       microGrainMap.dispose();
     },

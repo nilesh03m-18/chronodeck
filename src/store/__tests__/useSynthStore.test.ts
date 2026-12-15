@@ -1,19 +1,36 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  cloneDrumLanes,
+  cloneSynthSteps,
+  createInitialTapeTracks,
+  extractLaneBooleanMask,
+  getFactoryGroove,
+} from "@/store/factoryGrooves";
+import {
   DEFAULT_OCTAVE,
   KNOB_META,
   MAX_OCTAVE,
   MIN_OCTAVE,
 } from "@/store/keyboardMap";
 import {
+  MAX_BPM,
+  MAX_SWING,
+  MAX_UNDO_DEPTH,
+  MIN_BPM,
+  MIN_SWING,
+} from "@/store/sequencerTypes";
+import {
   DEFAULT_BPM,
-  DEFAULT_SEQUENCER_PATTERN,
   INITIAL_KNOBS,
   SEQUENCER_STEPS,
   useSynthStore,
 } from "@/store/useSynthStore";
 
 function resetStoreForTest() {
+  const initialGroove = getFactoryGroove("night-drive");
+  const drumLanes = cloneDrumLanes(initialGroove.drumLanes);
+  const synthSteps = cloneSynthSteps(initialGroove.synthSteps);
+
   useSynthStore.setState({
     finish: "FIELD_SILVER",
     cameraPreset: "studio",
@@ -21,18 +38,34 @@ function resetStoreForTest() {
     knobs: { ...INITIAL_KNOBS },
     activeKnob: null,
     lastTouchedKnob: "cutoff",
+    lastKnobChangeAt: 0,
     isDraggingKnob: false,
+    isInteractingHardware: false,
     octave: DEFAULT_OCTAVE,
     pressedNotes: {},
     noteVelocities: {},
+    loopActiveNotes: {},
     demoActiveNote: null,
     lastNote: null,
     isPlaying: false,
     isRecording: false,
     isDemoGroove: false,
     bpm: DEFAULT_BPM,
+    swing: initialGroove.swing,
+    patternLength: initialGroove.patternLength,
     currentStep: 0,
-    sequencerSteps: [...DEFAULT_SEQUENCER_PATTERN],
+    tapeStep: 0,
+    selectedLane: "kick",
+    activeGrooveId: initialGroove.id,
+    drumLanes,
+    synthSteps,
+    sequencerSteps: extractLaneBooleanMask("kick", drumLanes, synthSteps),
+    tapeTracks: createInitialTapeTracks(),
+    activeTapeTrack: 0,
+    tapeQuantize: true,
+    tapeScrubImpulse: { dir: 1, version: 0 },
+    undoStack: [],
+    oledMode: "TAPE",
     showShortcuts: false,
     audioStatus: "standby",
     patchIndex: 0,
@@ -165,5 +198,86 @@ describe("useSynthStore", () => {
     store.togglePlay();
     expect(useSynthStore.getState().isPlaying).toBe(true);
     expect(useSynthStore.getState().isDemoGroove).toBe(true);
+  });
+
+  it("supports 7-lane selection, BPM/Swing bounds, factory grooves, and lane clearing", () => {
+    const store = useSynthStore.getState();
+
+    store.setBpm(200);
+    expect(useSynthStore.getState().bpm).toBe(MAX_BPM);
+    store.setBpm(20);
+    expect(useSynthStore.getState().bpm).toBe(MIN_BPM);
+
+    store.setSwing(85);
+    expect(useSynthStore.getState().swing).toBe(MAX_SWING);
+    store.setSwing(-5);
+    expect(useSynthStore.getState().swing).toBe(MIN_SWING);
+
+    store.setSelectedLane("snare");
+    store.toggleLaneStep(1);
+    expect(useSynthStore.getState().drumLanes.snare[1]?.active).toBe(true);
+
+    store.clearActiveLane();
+    expect(
+      useSynthStore.getState().drumLanes.snare.some((cell) => cell.active)
+    ).toBe(false);
+
+    store.loadFactoryGroove("tokyo-tape");
+    expect(useSynthStore.getState().activeGrooveId).toBe("tokyo-tape");
+    expect(useSynthStore.getState().bpm).toBe(98);
+    expect(useSynthStore.getState().swing).toBe(36);
+  });
+
+  it("commits 4-track tape overdub events and reverts up to 20 Undo steps", () => {
+    const store = useSynthStore.getState();
+
+    store.commitTapeNoteEvent(
+      0,
+      {
+        id: "t1",
+        takeId: 1,
+        midi: 60,
+        velocity: 0.85,
+        patchIndex: 0,
+        startStep: 4,
+        durationSteps: 2,
+      },
+      true
+    );
+    expect(useSynthStore.getState().tapeTracks[0].events).toHaveLength(1);
+    expect(useSynthStore.getState().undoStack).toHaveLength(1);
+
+    store.undo();
+    expect(useSynthStore.getState().tapeTracks[0].events).toHaveLength(0);
+    expect(useSynthStore.getState().undoStack).toHaveLength(0);
+
+    // Push 25 edits -> stack caps at MAX_UNDO_DEPTH (20)
+    for (let i = 0; i < 25; i++) {
+      useSynthStore.getState().toggleLaneStep(i % 16);
+    }
+    expect(useSynthStore.getState().undoStack.length).toBe(MAX_UNDO_DEPTH);
+  });
+
+  it("scrubs tape bars with REW/FF and cycles 4 OLED screen modes", () => {
+    const store = useSynthStore.getState();
+    store.scrubTape(1);
+    expect(useSynthStore.getState().tapeStep).toBe(16);
+    expect(useSynthStore.getState().tapeScrubImpulse.dir).toBe(1);
+
+    store.scrubTape(-1);
+    expect(useSynthStore.getState().tapeStep).toBe(0);
+
+    store.scrubTape(-1);
+    expect(useSynthStore.getState().tapeStep).toBe(48);
+
+    expect(useSynthStore.getState().oledMode).toBe("TAPE");
+    store.cycleOledMode(1);
+    expect(useSynthStore.getState().oledMode).toBe("SCOPE");
+    store.cycleOledMode(1);
+    expect(useSynthStore.getState().oledMode).toBe("SEQ");
+    store.cycleOledMode(1);
+    expect(useSynthStore.getState().oledMode).toBe("SYNTH");
+    store.cycleOledMode(1);
+    expect(useSynthStore.getState().oledMode).toBe("TAPE");
   });
 });

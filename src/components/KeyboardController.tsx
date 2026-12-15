@@ -15,16 +15,43 @@ export function KeyboardController() {
     const activeCodeToMidi = new Map<string, number>();
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isTypingTarget(e.target)) return;
 
       const store = useSynthStore.getState();
+
+      // Ctrl+Z / Cmd+Z Undo
+      if (
+        (e.ctrlKey || e.metaKey) &&
+        !e.altKey &&
+        !e.shiftKey &&
+        e.code === "KeyZ"
+      ) {
+        e.preventDefault();
+        store.undo();
+        return;
+      }
+
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
 
       // Dismiss help overlay on Escape
       if (e.code === "Escape") {
         if (store.showShortcuts) {
           store.setShowShortcuts(false);
         }
+        return;
+      }
+
+      // Cycle OLED screen modes (Tab)
+      if (e.code === "Tab") {
+        e.preventDefault();
+        store.cycleOledMode(e.shiftKey ? -1 : 1);
+        return;
+      }
+
+      // Record Arm toggle (R)
+      if (e.code === "KeyR") {
+        e.preventDefault();
+        store.toggleRecord();
         return;
       }
 

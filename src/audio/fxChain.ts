@@ -255,6 +255,18 @@ export class MasterFxChain {
     return Math.sqrt(sumSq / target.length);
   }
 
+  /**
+   * Copies live AnalyserNode FFT byte magnitude bins into a caller-owned buffer
+   * (zero allocations inside R3F useFrame).
+   */
+  public copyFrequencyData(target: Uint8Array<ArrayBuffer>): void {
+    if (this.disposed || target.length === 0) {
+      target.fill(0);
+      return;
+    }
+    this.analyser.getByteFrequencyData(target);
+  }
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;

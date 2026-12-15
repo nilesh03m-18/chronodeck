@@ -9,29 +9,46 @@ import { KNOB_ORDER } from "@/store/keyboardMap";
 import { useSynthStore } from "@/store/useSynthStore";
 
 /**
- * Headless bridge connecting Zustand hardware/synth state, safe autoplay unlock,
- * dry mechanical foley, and Web MIDI into ChronoDeckAudioEngine.
+ * Headless bridge connecting Zustand hardware/synth/sequencer/tape state,
+ * safe autoplay unlock, dry mechanical foley, and Web MIDI into ChronoDeckAudioEngine.
  */
 export function AudioBridge() {
   useEffect(() => {
     const engine = getAudioEngine();
     const initial = useSynthStore.getState();
 
-    // Sync initial parameters & sequencer pattern
+    // Sync initial parameters, sequencer & 4-track tape looper state
     for (const id of KNOB_ORDER) {
       engine.setParameter(id, initial.knobs[id]);
     }
     engine.setPatch(initial.patchIndex);
     engine.setFoleyMuted(initial.foleyMuted);
-    engine.setSequencerPattern(
-      initial.sequencerSteps,
-      initial.isDemoGroove,
-      initial.octave
-    );
+    engine.setSequencerState({
+      drumLanes: initial.drumLanes,
+      synthSteps: initial.synthSteps,
+      swing: initial.swing,
+      patternLength: initial.patternLength,
+      demoSynthEnabled: initial.isDemoGroove,
+    });
+    engine.setTapeState({
+      tapeTracks: initial.tapeTracks,
+      activeTapeTrack: initial.activeTapeTrack,
+      tapeQuantize: initial.tapeQuantize,
+      isRecording: initial.isRecording,
+    });
+    engine.seekTapeStep(initial.tapeStep);
 
     const unsubscribeStatus = engine.onStatusChange((status) => {
       useSynthStore.getState().setAudioStatus(status);
     });
+
+    const unsubscribeTapeCommit = engine.onTapeNoteCommitted(
+      (trackId, event, captureUndo) => {
+        useSynthStore
+          .getState()
+          .commitTapeNoteEvent(trackId, event, captureUndo);
+      }
+    );
 
     // Safe gesture-gated AudioContext unlock (zero browser autoplay warnings)
     const handleFirstGesture = () => {
@@ -50,7 +67,6 @@ export function AudioBridge() {
       passive: true,
     });
 
-    // Track discrete 2.5% encoder detents so continuous drags emit clean clicks
     const lastDetents: Record<KnobId, number> = {
       cutoff: quantizeDetentIndex(initial.knobs.cutoff),
       resonance: quantizeDetentIndex(initial.knobs.resonance),
@@ -98,29 +114,66 @@ export function AudioBridge() {
         engine.setFoleyMuted(state.foleyMuted);
       }
 
-      // 4. Sequencer steps, demo layer & transport
+      // 4. 7-lane sequencer + swing + pattern length sync
       if (
-        state.sequencerSteps !== prev.sequencerSteps ||
-        state.isDemoGroove !== prev.isDemoGroove ||
-        state.octave !== prev.octave
+        state.drumLanes !== prev.drumLanes ||
+        state.synthSteps !== prev.synthSteps ||
+        state.swing !== prev.swing ||
+        state.patternLength !== prev.patternLength ||
+        state.isDemoGroove !== prev.isDemoGroove
       ) {
-        engine.setSequencerPattern(
-          state.sequencerSteps,
-          state.isDemoGroove,
-          state.octave
-        );
+        engine.setSequencerState({
+          drumLanes: state.drumLanes,
+          synthSteps: state.synthSteps,
+          swing: state.swing,
+          patternLength: state.patternLength,
+          demoSynthEnabled: state.isDemoGroove,
+        });
       }
+
+      // 5. 4-track tape looper & recording sync
+      if (
+        state.tapeTracks !== prev.tapeTracks ||
+        state.activeTapeTrack !== prev.activeTapeTrack ||
+        state.tapeQuantize !== prev.tapeQuantize ||
+        state.isRecording !== prev.isRecording
+      ) {
+        engine.setTapeState({
+          tapeTracks: state.tapeTracks,
+          activeTapeTrack: state.activeTapeTrack,
+          tapeQuantize: state.tapeQuantize,
+          isRecording: state.isRecording,
+        });
+      }
+
+      // 6. Transport & BPM sync
       if (state.isPlaying !== prev.isPlaying || state.bpm !== prev.bpm) {
         engine.setTransport(state.isPlaying, state.bpm);
       }
 
-      // 5. Mechanical switch foley on transport / sequencer / finish toggles
+      // 7. REW / FF tape scrub seek + dry magnetic shuttle foley
+      if (state.tapeScrubImpulse.version !== prev.tapeScrubImpulse.version) {
+        engine.seekTapeStep(state.tapeStep);
+        engine.triggerFoleyTapeScrub(state.tapeScrubImpulse.dir);
+      } else if (!state.isPlaying && prev.isPlaying && state.tapeStep === 0) {
+        engine.seekTapeStep(0);
+      } else if (!state.isPlaying && state.tapeStep !== prev.tapeStep) {
+        engine.seekTapeStep(state.tapeStep);
+      }
+
+      // 8. Mechanical switch foley on transport / sequencer / lane / OLED / finish toggles
       if (
         state.isPlaying !== prev.isPlaying ||
         state.isRecording !== prev.isRecording ||
         state.isDemoGroove !== prev.isDemoGroove ||
         state.finish !== prev.finish ||
-        state.sequencerSteps !== prev.sequencerSteps
+        state.drumLanes !== prev.drumLanes ||
+        state.synthSteps !== prev.synthSteps ||
+        state.selectedLane !== prev.selectedLane ||
+        state.activeTapeTrack !== prev.activeTapeTrack ||
+        state.tapeQuantize !== prev.tapeQuantize ||
+        state.oledMode !== prev.oledMode ||
+        state.undoStack.length < prev.undoStack.length
       ) {
         engine.triggerFoleySwitch();
       }
@@ -147,6 +200,7 @@ export function AudioBridge() {
       window.removeEventListener("pointerdown", handleFirstGesture, true);
       window.removeEventListener("keydown", handleFirstGesture, true);
       unsubscribeStatus();
+      unsubscribeTapeCommit();
       unsubscribeStore();
       disposeMidi();
     };
